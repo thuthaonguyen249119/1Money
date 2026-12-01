@@ -345,3 +345,6 @@ input[type="text"], input[type="number"], input[type="password"], input[type="mo
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+/* Danh sách đang lưu: chặn bấm chồng thao tác */
+.is-busy { opacity: 0.6; pointer-events: none; }
+.row-actions { flex-wrap: wrap; justify-content: flex-end; }

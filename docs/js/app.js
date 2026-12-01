@@ -39,6 +39,30 @@
     if (state.lastFailedFn) state.lastFailedFn();
   });
 
+  // Mỗi form giữ 1 tracker: gửi lại đúng nội dung cũ (bấm Lưu lại sau lỗi mạng) thì dùng lại request_id
+  // để server bỏ qua bản trùng; nội dung đổi thì tạo request_id mới để không nhận nhầm kết quả cũ.
+  function makeRequestTracker() {
+    var lastKey = null;
+    var lastId = null;
+    return function (action, data) {
+      var key = action + '|' + JSON.stringify(data);
+      if (key !== lastKey) {
+        lastKey = key;
+        lastId = window.ApiClient.newRequestId();
+      }
+      return lastId;
+    };
+  }
+
+  // Gọi API có khóa nút + chống gửi trùng. Trả về response (không throw).
+  async function lockedCall(btn, tracker, action, data, loadingText) {
+    var res = null;
+    await runWithLock(btn, loadingText || 'Đang lưu...', async function () {
+      res = await window.ApiClient.call(action, data, tracker(action, data));
+    });
+    return res;
+  }
+
   function createMoneyInput(initialAmount) {
     var inp = document.createElement('input');
     inp.type = 'text';
@@ -51,15 +75,21 @@
     return inp;
   }
 
+  var PIN_FAIL_KEY = '1money_pin_fails';
+  var PIN_MAX_FAILS = 5;
+
+  // Trả về null nếu trình duyệt không hỗ trợ băm an toàn (không dùng btoa vì gần như lưu PIN dạng rõ)
   async function sha256(text) {
-    if (window.crypto && window.crypto.subtle) {
-      var buf = new TextEncoder().encode(text);
-      var hash = await window.crypto.subtle.digest('SHA-256', buf);
-      return Array.from(new Uint8Array(hash)).map(function (b) {
-        return b.toString(16).padStart(2, '0');
-      }).join('');
-    }
-    return btoa(text);
+    if (!(window.crypto && window.crypto.subtle)) return null;
+    var buf = new TextEncoder().encode(text);
+    var hash = await window.crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(hash)).map(function (b) {
+      return b.toString(16).padStart(2, '0');
+    }).join('');
+  }
+
+  function getPinFails() {
+    return Number(localStorage.getItem(PIN_FAIL_KEY) || 0);
   }
 
   function showAuthLogin(msg) {
@@ -101,15 +131,29 @@
       return;
     }
     var h = await sha256(val);
+    if (!h) {
+      authStatus.textContent = 'Trình duyệt không hỗ trợ mã hóa an toàn cho PIN. Hãy mở app qua HTTPS hoặc dùng trình duyệt khác.';
+      return;
+    }
     if (state.pinMode === 'setup') {
       localStorage.setItem(PIN_KEY, h);
+      localStorage.removeItem(PIN_FAIL_KEY);
       await unlockApp();
     } else {
       if (h === localStorage.getItem(PIN_KEY)) {
+        localStorage.removeItem(PIN_FAIL_KEY);
         await unlockApp();
       } else {
-        authStatus.textContent = 'Sai mã PIN, vui lòng thử lại.';
+        var fails = getPinFails() + 1;
+        localStorage.setItem(PIN_FAIL_KEY, String(fails));
         pinInput.value = '';
+        if (fails >= PIN_MAX_FAILS) {
+          localStorage.removeItem(PIN_FAIL_KEY);
+          await logoutAll();
+          authStatus.textContent = 'Nhập sai PIN ' + PIN_MAX_FAILS + ' lần. Đã đăng xuất, vui lòng đăng nhập Google lại.';
+          return;
+        }
+        authStatus.textContent = 'Sai mã PIN, còn ' + (PIN_MAX_FAILS - fails) + ' lần thử.';
       }
     }
   });
@@ -133,17 +177,16 @@
       showAuthLogin('Vui lòng đăng nhập Google.');
       return;
     }
-    try {
-      var res = await window.ApiClient.call('auth_me', {});
-      if (res.ok) {
-        state.email = res.data.email;
-        showPinScreen(localStorage.getItem(PIN_KEY) ? 'unlock' : 'setup');
-      } else {
-        window.ApiClient.setToken('');
-        showAuthLogin(res.error ? res.error.message : 'Phiên hết hạn.');
-      }
-    } catch (err) {
-      authStatus.textContent = 'Lỗi kết nối server: ' + err.message;
+    var res = await window.ApiClient.call('auth_me', {});
+    if (res.ok) {
+      state.email = res.data.email;
+      showPinScreen(localStorage.getItem(PIN_KEY) ? 'unlock' : 'setup');
+    } else if (res.error.code === window.ApiClient.NETWORK_ERROR) {
+      // Lỗi mạng: giữ nguyên phiên, chỉ báo lỗi
+      authStatus.textContent = 'Không kết nối được server. Kiểm tra mạng rồi tải lại trang.';
+    } else {
+      window.ApiClient.setToken('');
+      showAuthLogin(res.error.message || 'Phiên hết hạn.');
     }
   }
 
@@ -211,8 +254,11 @@
     });
   }
 
-  document.getElementById('month-select').addEventListener('change', function (e) {
-    if (e.target.value) loadMonth(e.target.value);
+  document.getElementById('month-select').addEventListener('change', async function (e) {
+    if (!e.target.value) return;
+    await loadMonth(e.target.value);
+    // Đang ở tab Thẻ: tải lại kỳ thẻ theo tháng mới để không hiển thị/sửa nhầm tháng cũ
+    if (state.activeTab === 'cards' && state.selectedCardId) loadCardPeriod(state.selectedCardId);
   });
 
   function renderMonthView() {
@@ -304,23 +350,30 @@
     box.appendChild(d);
   }
 
-  async function togglePaid(item) {
-    var nextPaid = !item.is_paid;
-    var reqId = window.ApiClient.newRequestId();
+  var pendingToggles = {};
+
+  // retry: { nextPaid, reqId } của lần gửi trước, để "Thử lại" gửi đúng yêu cầu cũ (server bỏ qua nếu đã xử lý)
+  async function togglePaid(item, retry) {
+    if (pendingToggles[item.id]) return;
+    var nextPaid = retry ? retry.nextPaid : !item.is_paid;
+    var reqId = retry ? retry.reqId : window.ApiClient.newRequestId();
+    pendingToggles[item.id] = true;
     setSaveStatus('saving', 'Đang lưu...');
-    try {
-      var res = await window.ApiClient.call('item_toggle_paid', {
-        id: item.id,
-        is_paid: nextPaid,
-        version: item.version
-      }, reqId);
-      if (!res.ok) throw new Error(res.error.message);
+    var res = await window.ApiClient.call('item_toggle_paid', {
+      id: item.id,
+      is_paid: nextPaid,
+      version: item.version
+    }, reqId);
+    delete pendingToggles[item.id];
+    if (res.ok) {
       state.monthData = res.data;
       renderMonthView();
       setSaveStatus('saved', 'Đã lưu');
-    } catch (err) {
+    } else {
       renderMonthView();
-      setSaveStatus('error', 'Lỗi lưu tick: ' + err.message, function () { togglePaid(item); });
+      setSaveStatus('error', 'Lỗi lưu tick: ' + res.error.message, function () {
+        togglePaid(item, { nextPaid: nextPaid, reqId: reqId });
+      });
     }
   }
 
@@ -402,22 +455,23 @@
     btnSave.type = 'button';
     btnSave.className = 'btn-primary';
     btnSave.textContent = 'Lưu';
+    var tracker = makeRequestTracker();
     btnSave.addEventListener('click', async function () {
       errLine.textContent = '';
-      setSaveStatus('saving', 'Đang lưu...');
       var payload = { id: item.id, note: noteInput.value, version: item.version };
       // Không gửi amount cho khoản liên kết thẻ để server giữ nguyên số tiền từ kỳ thẻ
       if (!isCardLinked) payload.amount = window.Format.parseVndInput(amtInput.value);
-      try {
-        var res = await window.ApiClient.call('item_update', payload);
-        if (!res.ok) throw new Error(res.error.message);
+      setSaveStatus('saving', 'Đang lưu...');
+      var res = await lockedCall(btnSave, tracker, 'item_update', payload);
+      if (!res) return;
+      if (res.ok) {
         state.monthData = res.data;
         renderMonthView();
         setSaveStatus('saved', 'Đã lưu');
         closeModal();
-      } catch (err) {
-        errLine.textContent = 'Lỗi: ' + err.message + ' (Số bạn nhập vẫn được giữ để thử lại)';
-        setSaveStatus('error', err.message);
+      } else {
+        errLine.textContent = 'Lỗi: ' + res.error.message + ' (Số bạn nhập vẫn được giữ, bấm Lưu để thử lại)';
+        setSaveStatus('error', res.error.message);
       }
     });
 
@@ -470,25 +524,36 @@
     btnOk.type = 'button';
     btnOk.className = 'btn-primary';
     btnOk.textContent = 'Tạo tháng';
+    var tracker = makeRequestTracker();
     btnOk.addEventListener('click', async function () {
-      var ym = inpY.value.trim() + '-' + selM.value;
-      setSaveStatus('saving', 'Đang tạo tháng...');
-      try {
-        var res = await window.ApiClient.call('month_create', { year_month: ym });
-        if (!res.ok) throw new Error(res.error.message);
-        state.monthData = res.data;
-        state.currentMonthId = res.data.month.id;
-        var mRes = await window.ApiClient.call('month_list', {});
-        if (mRes.ok) { state.months = mRes.data.months; renderMonthSelect(); }
-        document.getElementById('month-select').value = state.currentMonthId;
-        renderMonthView();
-        renderIncomesView();
-        setSaveStatus('saved', 'Đã tạo ' + window.Format.monthLabel(state.currentMonthId));
-        closeModal();
-      } catch (err) {
-        errLine.textContent = err.message;
-        setSaveStatus('error', err.message);
+      errLine.textContent = '';
+      var year = inpY.value.trim();
+      if (!/^\d{4}$/.test(year) || Number(year) < 2000 || Number(year) > 2100) {
+        errLine.textContent = 'Năm không hợp lệ (2000–2100).';
+        return;
       }
+      var ym = year + '-' + selM.value;
+      if (state.months.some(function (m) { return m.year_month === ym; })) {
+        errLine.textContent = window.Format.monthLabel(ym) + ' đã tồn tại.';
+        return;
+      }
+      setSaveStatus('saving', 'Đang tạo tháng...');
+      var res = await lockedCall(btnOk, tracker, 'month_create', { year_month: ym }, 'Đang tạo...');
+      if (!res) return;
+      if (!res.ok) {
+        errLine.textContent = res.error.message;
+        setSaveStatus('error', res.error.message);
+        return;
+      }
+      state.monthData = res.data;
+      state.currentMonthId = res.data.month.id;
+      var mRes = await window.ApiClient.call('month_list', {});
+      if (mRes.ok) { state.months = mRes.data.months; renderMonthSelect(); }
+      document.getElementById('month-select').value = state.currentMonthId;
+      renderMonthView();
+      renderIncomesView();
+      setSaveStatus('saved', 'Đã tạo ' + window.Format.monthLabel(state.currentMonthId));
+      closeModal();
     });
     modalActions.appendChild(btnCancel);
     modalActions.appendChild(btnOk);
@@ -520,10 +585,12 @@
 
       var delBtn = document.createElement('button');
       delBtn.type = 'button'; delBtn.className = 'btn-danger btn-sm'; delBtn.textContent = 'Xóa';
+      var delTracker = makeRequestTracker();
       delBtn.addEventListener('click', async function () {
         if (!confirm('Xóa nguồn tiền "' + inc.name + '"?')) return;
         setSaveStatus('saving', 'Đang xóa...');
-        var res = await window.ApiClient.call('income_delete', { id: inc.id });
+        var res = await lockedCall(delBtn, delTracker, 'income_delete', { id: inc.id }, '...');
+        if (!res) return;
         if (res.ok) {
           state.monthData = res.data;
           renderMonthView();
@@ -562,15 +629,19 @@
     btnCancel.addEventListener('click', closeModal);
 
     var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
+    var tracker = makeRequestTracker();
     btnSave.addEventListener('click', async function () {
+      errLine.textContent = '';
+      if (!nameInp.value.trim()) { errLine.textContent = 'Vui lòng nhập tên nguồn tiền.'; return; }
       setSaveStatus('saving', 'Đang lưu...');
-      var res = await window.ApiClient.call('income_upsert', {
+      var res = await lockedCall(btnSave, tracker, 'income_upsert', {
         id: existing ? existing.id : undefined,
         version: existing ? existing.version : undefined,
         month_id: state.currentMonthId,
         name: nameInp.value,
         amount: window.Format.parseVndInput(amtInp.value)
       });
+      if (!res) return;
       if (res.ok) {
         state.monthData = res.data;
         renderMonthView();
@@ -594,12 +665,64 @@
     if (res.ok) {
       state.templates = res.data.templates;
       renderTemplatesView();
+    } else {
+      setSaveStatus('error', 'Không tải được khoản mẫu: ' + res.error.message, loadTemplates);
     }
+  }
+
+  function normalizeName(s) {
+    return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  // Tên khoản mẫu không được trùng (không phân biệt hoa/thường, khoảng trắng thừa)
+  function findDuplicateTemplate(name, exceptId) {
+    var key = normalizeName(name);
+    return state.templates.filter(function (t) {
+      return t.id !== exceptId && normalizeName(t.name) === key;
+    })[0] || null;
+  }
+
+  var templateBusy = false;
+
+  // Chạy 1 thao tác trên danh sách khoản mẫu; khóa cả danh sách để tránh bấm chồng lên nhau
+  async function runTemplateAction(action, data, okText) {
+    if (templateBusy) return;
+    templateBusy = true;
+    document.getElementById('template-list').classList.add('is-busy');
+    setSaveStatus('saving', 'Đang lưu...');
+    var res = await window.ApiClient.call(action, data);
+    templateBusy = false;
+    document.getElementById('template-list').classList.remove('is-busy');
+    if (res.ok) {
+      setSaveStatus('saved', okText || 'Đã lưu');
+      if (res.data && res.data.templates) {
+        state.templates = res.data.templates;
+        renderTemplatesView();
+      } else {
+        await loadTemplates();
+      }
+    } else if (res.error.code === 'CONFLICT_VERSION' || res.error.code === 'NOT_FOUND') {
+      // Dữ liệu đã đổi ở nơi khác: thử lại vô ích, tải lại danh sách mới nhất
+      setSaveStatus('error', res.error.message + ' Đã tải lại danh sách.');
+      await loadTemplates();
+    } else {
+      setSaveStatus('error', res.error.message, function () { runTemplateAction(action, data, okText); });
+    }
+  }
+
+  function makeSmallBtn(text, cls, onClick) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = (cls || 'btn-secondary') + ' btn-sm';
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    return b;
   }
 
   function renderTemplatesView() {
     var listEl = document.getElementById('template-list');
     listEl.textContent = '';
+    var last = state.templates.length - 1;
     state.templates.forEach(function (tpl, idx) {
       var row = document.createElement('div');
       row.className = 'expense-row' + (tpl.is_active ? '' : ' is-paid');
@@ -611,74 +734,85 @@
 
       var acts = document.createElement('div'); acts.className = 'row-actions';
       if (idx > 0) {
-        var upBtn = document.createElement('button');
-        upBtn.type = 'button'; upBtn.className = 'btn-secondary btn-sm'; upBtn.textContent = '↑';
-        upBtn.addEventListener('click', function () { moveTemplate(idx, -1); });
-        acts.appendChild(upBtn);
+        acts.appendChild(makeSmallBtn('↑', 'btn-secondary', function () { moveTemplate(idx, -1); }));
       }
+      if (idx < last) {
+        acts.appendChild(makeSmallBtn('↓', 'btn-secondary', function () { moveTemplate(idx, 1); }));
+      }
+      acts.appendChild(makeSmallBtn('Sửa', 'btn-secondary', function () { openTemplateModal(tpl); }));
+      acts.appendChild(makeSmallBtn(tpl.is_active ? 'Ẩn' : 'Hiện', 'btn-secondary', function () {
+        runTemplateAction('template_hide', { id: tpl.id, is_active: !tpl.is_active, version: tpl.version },
+          tpl.is_active ? 'Đã ẩn' : 'Đã hiện');
+      }));
+      acts.appendChild(makeSmallBtn('Xóa', 'btn-danger', function () {
+        if (!confirm('Xóa hẳn khoản mẫu "' + tpl.name + '"?\nCác tháng đã tạo không bị ảnh hưởng.')) return;
+        runTemplateAction('template_delete', { id: tpl.id }, 'Đã xóa');
+      }));
 
-      var hideBtn = document.createElement('button');
-      hideBtn.type = 'button'; hideBtn.className = 'btn-secondary btn-sm';
-      hideBtn.textContent = tpl.is_active ? 'Ẩn' : 'Hiện';
-      hideBtn.addEventListener('click', async function () {
-        var r = await window.ApiClient.call('template_hide', { id: tpl.id, is_active: !tpl.is_active, version: tpl.version });
-        if (r.ok) loadTemplates();
-      });
-
-      var delBtn = document.createElement('button');
-      delBtn.type = 'button'; delBtn.className = 'btn-danger btn-sm'; delBtn.textContent = 'Xóa';
-      delBtn.addEventListener('click', async function () {
-        if (!confirm('Xóa hẳn khoản mẫu "' + tpl.name + '"?')) return;
-        var r = await window.ApiClient.call('template_delete', { id: tpl.id });
-        if (r.ok) loadTemplates();
-      });
-
-      acts.appendChild(hideBtn); acts.appendChild(delBtn);
       row.appendChild(main); row.appendChild(acts);
       listEl.appendChild(row);
     });
   }
 
-  async function moveTemplate(idx, dir) {
-    var arr = state.templates.slice();
+  function moveTemplate(idx, dir) {
     var target = idx + dir;
+    if (target < 0 || target >= state.templates.length) return;
+    var arr = state.templates.slice();
     var tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp;
-    var res = await window.ApiClient.call('template_reorder', {
+    runTemplateAction('template_reorder', {
       ordered_ids: arr.map(function (t) { return t.id; })
-    });
-    if (res.ok) {
-      state.templates = res.data.templates;
-      renderTemplatesView();
-    }
+    }, 'Đã đổi thứ tự');
   }
 
-document.getElementById('btn-add-template').addEventListener('click', function () {
-    modalTitle.textContent = 'Thêm khoản mẫu';
+  // existing = null: thêm mới; có giá trị: sửa tên
+  function openTemplateModal(existing) {
+    modalTitle.textContent = existing ? 'Sửa tên khoản mẫu' : 'Thêm khoản mẫu';
     modalBody.textContent = ''; modalActions.textContent = '';
     var f = document.createElement('div'); f.className = 'field';
     var l = document.createElement('label'); l.textContent = 'Tên khoản';
     var inp = document.createElement('input'); inp.type = 'text';
+    inp.value = existing ? existing.name : '';
     f.appendChild(l); f.appendChild(inp);
     var errLine = document.createElement('p'); errLine.style.color = 'var(--status-error)';
     modalBody.appendChild(f); modalBody.appendChild(errLine);
+    if (existing) {
+      var hint = document.createElement('p'); hint.className = 'sub-text';
+      hint.textContent = 'Đổi tên chỉ áp dụng cho các tháng tạo sau này, không đổi tên các tháng đã có.';
+      modalBody.appendChild(hint);
+    }
 
     var btnCancel = document.createElement('button'); btnCancel.type = 'button'; btnCancel.className = 'btn-secondary'; btnCancel.textContent = 'Đóng';
     btnCancel.addEventListener('click', closeModal);
     var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
-    btnSave.addEventListener('click', function () {
-      runWithLock(btnSave, 'Đang lưu...', async function () {
-        errLine.textContent = '';
-        var res = await window.ApiClient.call('template_upsert', { name: inp.value });
-        if (res.ok) {
-          closeModal();
-          await loadTemplates();
-        } else {
-          errLine.textContent = res.error ? res.error.message : 'Lỗi lưu khoản mẫu.';
-        }
-      });
+    var tracker = makeRequestTracker();
+    btnSave.addEventListener('click', async function () {
+      errLine.textContent = '';
+      var name = inp.value.trim().replace(/\s+/g, ' ');
+      if (!name) { errLine.textContent = 'Tên khoản không được để trống.'; return; }
+      var dup = findDuplicateTemplate(name, existing ? existing.id : null);
+      if (dup) { errLine.textContent = 'Đã có khoản mẫu "' + dup.name + '". Vui lòng chọn tên khác.'; return; }
+      if (existing && name === existing.name) { closeModal(); return; }
+
+      var data = existing ? { id: existing.id, version: existing.version, name: name } : { name: name };
+      var res = await lockedCall(btnSave, tracker, 'template_upsert', data);
+      if (!res) return;
+      if (res.ok) {
+        closeModal();
+        setSaveStatus('saved', 'Đã lưu');
+        await loadTemplates();
+      } else {
+        errLine.textContent = res.error.message;
+      }
     });
     modalActions.appendChild(btnCancel); modalActions.appendChild(btnSave);
     modalBackdrop.classList.remove('hidden');
+    inp.focus();
+  }
+
+  document.getElementById('btn-add-template').addEventListener('click', async function () {
+    // Đảm bảo có danh sách mới nhất để kiểm tra trùng tên
+    if (!state.templates.length) await loadTemplates();
+    openTemplateModal(null);
   });
 
   function switchTab(tab) {
@@ -720,6 +854,8 @@ document.getElementById('btn-add-template').addEventListener('click', function (
       if (state.selectedCardId && state.currentMonthId) {
         await loadCardPeriod(state.selectedCardId);
       }
+    } else {
+      setSaveStatus('error', 'Không tải được danh sách thẻ: ' + res.error.message, loadCards);
     }
   }
 
@@ -767,18 +903,23 @@ document.getElementById('btn-add-template').addEventListener('click', function (
         var hideBtn = document.createElement('button');
         hideBtn.type = 'button'; hideBtn.className = 'btn-secondary btn-sm';
         hideBtn.textContent = c.is_active ? 'Ẩn' : 'Bật';
+        var hideTracker = makeRequestTracker();
         hideBtn.addEventListener('click', async function () {
           if (!confirm((c.is_active ? 'Ngừng sử dụng (ẩn) thẻ "' : 'Bật lại thẻ "') + c.name + '"?')) return;
-          var r = await window.ApiClient.call('card_hide', { id: c.id, is_active: !c.is_active, version: c.version });
+          var r = await lockedCall(hideBtn, hideTracker, 'card_hide', { id: c.id, is_active: !c.is_active, version: c.version }, '...');
+          if (!r) return;
           if (r.ok) loadCards();
+          else setSaveStatus('error', r.error.message);
         });
         acts.appendChild(hideBtn);
       } else {
         var delBtn = document.createElement('button');
         delBtn.type = 'button'; delBtn.className = 'btn-danger btn-sm'; delBtn.textContent = 'Xóa';
+        var delTracker = makeRequestTracker();
         delBtn.addEventListener('click', async function () {
           if (!confirm('Xóa hẳn thẻ "' + c.name + '"?')) return;
-          var r = await window.ApiClient.call('card_delete', { id: c.id });
+          var r = await lockedCall(delBtn, delTracker, 'card_delete', { id: c.id }, '...');
+          if (!r) return;
           if (r.ok) {
             if (state.selectedCardId === c.id) {
               state.selectedCardId = '';
@@ -795,6 +936,22 @@ document.getElementById('btn-add-template').addEventListener('click', function (
       row.appendChild(info); row.appendChild(acts);
       listEl.appendChild(row);
     });
+  }
+
+  // '' -> null, số nguyên 1..31 -> số, còn lại -> false (không hợp lệ)
+  function parseOptionalDay(str) {
+    var s = String(str || '').trim();
+    if (s === '') return null;
+    if (!/^\d{1,2}$/.test(s)) return false;
+    var n = Number(s);
+    return (n >= 1 && n <= 31) ? n : false;
+  }
+
+  var SENSITIVE_MSG = 'Có vẻ bạn đang nhập số thẻ / dãy số dài. App không lưu số thẻ, CVV, hạn thẻ, mật khẩu hay OTP — hãy xóa phần đó.';
+
+  // Chặn dãy từ 12 chữ số trở lên (có thể cách bởi dấu cách / gạch), giống số thẻ
+  function looksSensitive(text) {
+    return /\d(?:[ -]?\d){11,}/.test(String(text || ''));
   }
 
   function openCardModal(existing) {
@@ -831,16 +988,27 @@ document.getElementById('btn-add-template').addEventListener('click', function (
     var btnCancel = document.createElement('button'); btnCancel.type = 'button'; btnCancel.className = 'btn-secondary'; btnCancel.textContent = 'Đóng';
     btnCancel.addEventListener('click', closeModal);
     var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
+    var tracker = makeRequestTracker();
     btnSave.addEventListener('click', async function () {
-      var res = await window.ApiClient.call('card_upsert', {
+      errLine.textContent = '';
+      if (!nameInp.value.trim()) { errLine.textContent = 'Vui lòng nhập tên thẻ.'; return; }
+      var stmt = parseOptionalDay(stmtInp.value);
+      var due = parseOptionalDay(dueInp.value);
+      if (stmt === false || due === false) { errLine.textContent = 'Ngày chốt / đến hạn phải là số nguyên từ 1 đến 31.'; return; }
+      if (looksSensitive(nameInp.value) || looksSensitive(noteInp.value)) {
+        errLine.textContent = SENSITIVE_MSG;
+        return;
+      }
+      var res = await lockedCall(btnSave, tracker, 'card_upsert', {
         id: existing ? existing.id : undefined,
         version: existing ? existing.version : undefined,
         name: nameInp.value,
-        statement_day: stmtInp.value.trim() === '' ? null : Number(stmtInp.value),
-        due_day: dueInp.value.trim() === '' ? null : Number(dueInp.value),
+        statement_day: stmt,
+        due_day: due,
         note: noteInp.value
       });
-      if (res.ok) { closeModal(); loadCards(); }
+      if (!res) return;
+      if (res.ok) { closeModal(); setSaveStatus('saved', 'Đã lưu'); loadCards(); }
       else { errLine.textContent = res.error.message; }
     });
     modalActions.appendChild(btnCancel); modalActions.appendChild(btnSave);
@@ -873,6 +1041,14 @@ document.getElementById('btn-add-template').addEventListener('click', function (
     title.textContent = d.card.name + ' — ' + window.Format.monthLabel(d.month_id);
     box.appendChild(title);
 
+    if (!d.period && !d.card.is_active) {
+      var off = document.createElement('p');
+      off.className = 'sub-text';
+      off.textContent = 'Thẻ này đã ngừng dùng nên không liên kết thêm khoản mới. Bấm "Bật" ở danh sách thẻ nếu muốn dùng lại.';
+      box.appendChild(off);
+      return;
+    }
+
     if (!d.period) {
       var p = document.createElement('p');
       p.className = 'sub-text';
@@ -897,24 +1073,28 @@ document.getElementById('btn-add-template').addEventListener('click', function (
         var linkBtn = document.createElement('button');
         linkBtn.type = 'button'; linkBtn.className = 'btn-primary';
         linkBtn.textContent = 'Liên kết khoản đã chọn';
+        var linkTracker = makeRequestTracker();
         linkBtn.addEventListener('click', async function () {
-          var r = await window.ApiClient.call('card_link_item', {
+          var r = await lockedCall(linkBtn, linkTracker, 'card_link_item', {
             month_id: d.month_id, card_id: d.card.id, month_item_id: sel.value
           });
-          if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); }
-          else alert(r.error.message);
+          if (!r) return;
+          if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã liên kết'); }
+          else setSaveStatus('error', r.error.message);
         });
         acts.appendChild(linkBtn);
       }
       var newBtn = document.createElement('button');
       newBtn.type = 'button'; newBtn.className = 'btn-secondary';
       newBtn.textContent = '+ Tạo khoản mới "' + d.card.name + '"';
+      var newTracker = makeRequestTracker();
       newBtn.addEventListener('click', async function () {
-        var r = await window.ApiClient.call('card_link_item', {
+        var r = await lockedCall(newBtn, newTracker, 'card_link_item', {
           month_id: d.month_id, card_id: d.card.id, create_new_item: true
         });
-        if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); }
-        else alert(r.error.message);
+        if (!r) return;
+        if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã tạo khoản'); }
+        else setSaveStatus('error', r.error.message);
       });
       acts.appendChild(newBtn);
       box.appendChild(acts);
@@ -941,7 +1121,7 @@ document.getElementById('btn-add-template').addEventListener('click', function (
       var msg = 'Chuyển sang Nhập tổng: sẽ điền sẵn tổng chi tiết (' + window.Format.vnd(d.detail_total) +
         '). Các dòng chi tiết cũ vẫn giữ nguyên ở trạng thái không tính. Xác nhận?';
       if (!confirm(msg)) return;
-      switchCardMode(d.period, 'total');
+      switchCardMode(d.period, 'total', modeRow);
     });
 
     var btnDetail = document.createElement('button');
@@ -951,9 +1131,10 @@ document.getElementById('btn-add-template').addEventListener('click', function (
     btnDetail.addEventListener('click', function () {
       if (d.period.mode === 'detail') return;
       var msg = 'Chuyển sang Nhập chi tiết: khoản sẽ dùng tổng các dòng chi tiết (' + window.Format.vnd(d.detail_total) +
-        '). Số nhập tổng cũ vẫn giữ lại. Xác nhận?';
+        '). Lưu ý: nếu sau này chuyển lại Nhập tổng, số tổng nhập tay hiện tại (' + window.Format.vnd(d.period.manual_total) +
+        ') sẽ bị thay bằng tổng chi tiết. Xác nhận?';
       if (!confirm(msg)) return;
-      switchCardMode(d.period, 'detail');
+      switchCardMode(d.period, 'detail', modeRow);
     });
 
     modeRow.appendChild(btnTotal); modeRow.appendChild(btnDetail);
@@ -968,13 +1149,15 @@ document.getElementById('btn-add-template').addEventListener('click', function (
       var saveTotalBtn = document.createElement('button');
       saveTotalBtn.type = 'button'; saveTotalBtn.className = 'btn-primary'; saveTotalBtn.style.width = '100%';
       saveTotalBtn.textContent = 'Lưu tổng thẻ';
+      var totalTracker = makeRequestTracker();
       saveTotalBtn.addEventListener('click', async function () {
         setSaveStatus('saving', 'Đang lưu...');
-        var r = await window.ApiClient.call('card_period_set_total', {
+        var r = await lockedCall(saveTotalBtn, totalTracker, 'card_period_set_total', {
           period_id: d.period.id,
           version: d.period.version,
           manual_total: window.Format.parseVndInput(inp.value)
         });
+        if (!r) return;
         if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã lưu'); }
         else setSaveStatus('error', r.error.message);
       });
@@ -1006,10 +1189,13 @@ document.getElementById('btn-add-template').addEventListener('click', function (
 
           var del = document.createElement('button');
           del.type = 'button'; del.className = 'btn-danger btn-sm'; del.textContent = 'Xóa';
+          var delTxTracker = makeRequestTracker();
           del.addEventListener('click', async function () {
             if (!confirm('Xóa dòng chi tiết này?')) return;
-            var r = await window.ApiClient.call('card_tx_delete', { id: tx.id });
+            var r = await lockedCall(del, delTxTracker, 'card_tx_delete', { id: tx.id }, '...');
+            if (!r) return;
             if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã xóa'); }
+            else setSaveStatus('error', r.error.message);
           });
           row.appendChild(info); row.appendChild(del);
           box.appendChild(row);
@@ -1018,11 +1204,18 @@ document.getElementById('btn-add-template').addEventListener('click', function (
     }
   }
 
-  async function switchCardMode(period, mode) {
+  var switchingMode = false;
+
+  async function switchCardMode(period, mode, modeRow) {
+    if (switchingMode) return;
+    switchingMode = true;
+    if (modeRow) modeRow.classList.add('is-busy');
     setSaveStatus('saving', 'Đang chuyển chế độ...');
     var r = await window.ApiClient.call('card_period_switch_mode', {
       period_id: period.id, version: period.version, mode: mode
     });
+    switchingMode = false;
+    if (modeRow) modeRow.classList.remove('is-busy');
     if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã lưu'); }
     else setSaveStatus('error', r.error.message);
   }
@@ -1038,6 +1231,12 @@ document.getElementById('btn-add-template').addEventListener('click', function (
       btn.disabled = false;
       if (loadingText) btn.textContent = oldText;
     }
+  }
+
+  // Ngày hôm nay theo giờ máy (toISOString dùng UTC nên trước 7h sáng ở VN sẽ ra ngày hôm trước)
+  function todayLocal() {
+    var d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
 
   function openTxModal(periodId, existing) {
@@ -1058,7 +1257,7 @@ document.getElementById('btn-add-template').addEventListener('click', function (
     var f3 = document.createElement('div'); f3.className = 'field';
     var l3 = document.createElement('label'); l3.textContent = 'Ngày chi tiêu';
     var dateInp = document.createElement('input'); dateInp.type = 'date';
-    dateInp.value = existing && existing.tx_date ? existing.tx_date : new Date().toISOString().slice(0, 10);
+    dateInp.value = existing && existing.tx_date ? existing.tx_date : todayLocal();
     f3.appendChild(l3); f3.appendChild(dateInp);
 
     var f4 = document.createElement('div'); f4.className = 'field';
@@ -1073,10 +1272,13 @@ document.getElementById('btn-add-template').addEventListener('click', function (
     var btnCancel = document.createElement('button'); btnCancel.type = 'button'; btnCancel.className = 'btn-secondary'; btnCancel.textContent = 'Đóng';
     btnCancel.addEventListener('click', closeModal);
     var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
+    var tracker = makeRequestTracker();
     btnSave.addEventListener('click', async function () {
+      errLine.textContent = '';
       var amt = window.Format.parseVndInput(amtInp.value);
       if (amt === null) { errLine.textContent = 'Vui lòng nhập số tiền.'; return; }
-      var r = await window.ApiClient.call('card_tx_upsert', {
+      if (looksSensitive(descInp.value) || looksSensitive(noteInp.value)) { errLine.textContent = SENSITIVE_MSG; return; }
+      var r = await lockedCall(btnSave, tracker, 'card_tx_upsert', {
         id: existing ? existing.id : undefined,
         version: existing ? existing.version : undefined,
         period_id: periodId,
@@ -1085,6 +1287,7 @@ document.getElementById('btn-add-template').addEventListener('click', function (
         tx_date: dateInp.value,
         note: noteInp.value
       });
+      if (!r) return;
       if (r.ok) {
         closeModal();
         state.cardPeriodData = r.data;
