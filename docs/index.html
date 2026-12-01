@@ -1,37 +1,164 @@
 <!DOCTYPE html>
 <html lang="vi">
-
 <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>1Money - Bước 1 Test Kết Nối</title>
-    <link rel="stylesheet" href="css/app.css" />
-    <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#131921" />
+  <title>1Money</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/app.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
-
 <body>
-    <main class="container">
-        <section class="card">
-            <h1>1Money</h1>
-            <p id="status-text" class="status">Đang kiểm tra phiên đăng nhập...</p>
+  <div class="bg-glows" aria-hidden="true">
+    <div class="glow glow-1"></div>
+    <div class="glow glow-2"></div>
+    <div class="glow glow-3"></div>
+  </div>
 
-            <div id="login-box" class="hidden">
-                <div id="google-btn"></div>
-            </div>
+  <!-- Màn hình Đăng nhập / Khóa PIN -->
+  <section id="auth-screen" class="center-screen">
+    <div class="glass auth-card">
+      <h1>1Money</h1>
+      <p id="auth-status" class="sub-text">Đang kiểm tra phiên đăng nhập...</p>
 
-            <div id="user-box" class="hidden">
-                <p>Tài khoản: <strong id="user-email"></strong></p>
-                <div class="actions">
-                    <button id="btn-ping" type="button" class="btn-primary">Test gọi Apps Script</button>
-                    <button id="btn-logout" type="button" class="btn-secondary">Đăng xuất</button>
-                </div>
+      <div id="login-box" class="hidden">
+        <div id="google-btn"></div>
+      </div>
+
+      <div id="pin-box" class="hidden">
+        <p id="pin-prompt" class="sub-text"></p>
+        <div class="field">
+          <label for="pin-input">Mã PIN 6 chữ số</label>
+          <input id="pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="off" />
+        </div>
+        <button id="btn-pin-submit" type="button" class="btn-primary" style="width:100%">Mở khóa</button>
+        <button id="btn-pin-reset" type="button" class="btn-secondary" style="width:100%; margin-top:10px">Đăng xuất & đăng nhập lại</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Giao diện App chính -->
+  <main id="app-screen" class="app-shell hidden">
+    <header class="glass top-bar">
+      <strong style="font-size:17px">1Money</strong>
+      <div class="top-controls">
+        <select id="month-select" class="month-select" aria-label="Chọn tháng"></select>
+        <button id="btn-new-month" type="button" class="btn-primary btn-sm">+ Tháng</button>
+      </div>
+    </header>
+
+    <div id="save-bar" class="save-bar hidden">
+      <span id="save-text"></span>
+      <button id="btn-retry" type="button" class="btn-secondary btn-sm hidden">Thử lại</button>
+    </div>
+
+    <!-- Tab 1: Chi tiêu -->
+    <section id="tab-expenses">
+      <div id="no-month-box" class="glass summary-card hidden">
+        <p class="sub-text" style="margin-bottom:12px">Chưa có tháng nào trong dữ liệu. Hãy tạo tháng đầu tiên để bắt đầu.</p>
+        <button id="btn-create-first-month" type="button" class="btn-primary" style="width:100%">+ Tạo tháng đầu tiên</button>
+      </div>
+
+      <div id="month-content" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <section class="glass summary-card">
+          <p class="summary-label">Số dư hiện tại (sau các khoản đã tick)</p>
+          <p id="balance-val" class="balance-value">Chưa nhập</p>
+          <div class="metrics-grid">
+            <div class="metric-item">
+              <span class="metric-label">Đã trả</span>
+              <span id="paid-val" class="metric-val">0 đ</span>
             </div>
+            <div class="metric-item">
+              <span class="metric-label">Còn phải trả</span>
+              <span id="unpaid-val" class="metric-val">0 đ</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">Dự kiến còn</span>
+              <span id="projected-val" class="metric-val">Chưa nhập</span>
+            </div>
+          </div>
         </section>
-    </main>
 
-    <script src="js/config.js"></script>
-    <script src="js/api.js"></script>
-    <script src="js/app.js"></script>
+        <section id="alerts-box" class="alerts-box"></section>
+
+        <section class="quick-actions">
+          <button id="btn-goto-incomes" type="button" class="btn-secondary glass">💰 Nguồn tiền</button>
+          <button type="button" class="btn-secondary glass btn-disabled" disabled>💳 Thẻ (Phần B)</button>
+        </section>
+
+        <section class="glass list-card">
+          <div class="list-header">
+            <h2>Khoản phải chi</h2>
+            <span id="list-count" class="list-count"></span>
+          </div>
+          <div id="expense-list"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Tab 2: Nguồn tiền -->
+    <section id="tab-incomes" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="alert-pill warn">
+        ℹ️ Đây là số tiền có <strong>TRƯỚC KHI</strong> trả các khoản trong danh sách (tránh trừ hai lần).
+      </div>
+      <section class="glass summary-card">
+        <p class="summary-label">Tổng nguồn tiền của tháng</p>
+        <p id="income-total-val" class="balance-value" style="margin-bottom:10px">Chưa nhập</p>
+        <button id="btn-add-income" type="button" class="btn-primary" style="width:100%">+ Thêm nguồn tiền</button>
+      </section>
+      <section class="glass list-card">
+        <div class="list-header"><h2>Danh sách nguồn tiền</h2></div>
+        <div id="income-list"></div>
+      </section>
+    </section>
+
+    <!-- Tab 3: Khoản mẫu -->
+    <section id="tab-templates" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <section class="glass summary-card">
+        <p class="sub-text">Các khoản đang bật sẽ tự động sao chép khi tạo tháng mới.</p>
+        <button id="btn-add-template" type="button" class="btn-primary" style="width:100%">+ Thêm khoản mẫu</button>
+      </section>
+      <section class="glass list-card">
+        <div class="list-header"><h2>Khoản mẫu</h2></div>
+        <div id="template-list"></div>
+      </section>
+    </section>
+
+    <!-- Tab 4: Cài đặt -->
+    <section id="tab-settings" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <section class="glass summary-card">
+        <p class="summary-label">Tài khoản đang đăng nhập</p>
+        <p id="settings-email" style="font-size:16px; font-weight:700; margin:0 0 16px"></p>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <button id="btn-change-pin" type="button" class="btn-secondary">Đổi mã PIN 6 chữ số</button>
+          <button id="btn-logout" type="button" class="btn-danger">Đăng xuất</button>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <nav id="bottom-nav" class="glass bottom-nav hidden" aria-label="Điều hướng">
+    <button type="button" class="nav-item active" data-tab="expenses">Chi tiêu</button>
+    <button type="button" class="nav-item" data-tab="incomes">Nguồn tiền</button>
+    <button type="button" class="nav-item" data-tab="templates">Khoản mẫu</button>
+    <button type="button" class="nav-item" data-tab="settings">Cài đặt</button>
+  </nav>
+
+  <!-- Modal dùng chung -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3 id="modal-title"></h3>
+      <div id="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/format.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/app.js"></script>
 </body>
-
 </html>
