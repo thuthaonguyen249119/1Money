@@ -348,3 +348,5 @@ input[type="text"], input[type="number"], input[type="password"], input[type="mo
 /* Danh sách đang lưu: chặn bấm chồng thao tác */
 .is-busy { opacity: 0.6; pointer-events: none; }
 .row-actions { flex-wrap: wrap; justify-content: flex-end; }
+.row-amount.is-negative { color: var(--status-error); }
+.tick-btn:disabled { opacity: 0.55; cursor: default; }
