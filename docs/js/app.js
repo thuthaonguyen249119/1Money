@@ -321,6 +321,7 @@
     // Đang ở tab Thẻ: tải lại kỳ thẻ theo tháng mới để không hiển thị/sửa nhầm tháng cũ
     if (state.activeTab === 'cards' && state.selectedCardId) loadCardPeriod(state.selectedCardId);
     if (state.activeTab === 'investments') { state.invDetailId = ''; loadInvestments(); }
+    if (state.activeTab === 'summary') loadSummary();
   });
 
   // Tháng cũ (đã có tháng mới hơn) chỉ được xem, không sửa
@@ -947,7 +948,7 @@
     openTemplateModal(null);
   });
 
-  var ALL_TABS = ['expenses', 'incomes', 'investments', 'more', 'templates', 'cards', 'months', 'settings'];
+  var ALL_TABS = ['expenses', 'incomes', 'investments', 'summary', 'more', 'templates', 'cards', 'months', 'settings'];
   // Các trang mở từ menu ☰ -> nút ☰ được tô sáng
   var MORE_PAGES = ['templates', 'cards', 'months', 'settings'];
 
@@ -965,6 +966,7 @@
     if (tab === 'cards') loadCards();
     if (tab === 'months') renderMonthManageList();
     if (tab === 'investments') { state.invDetailId = ''; loadInvestments(); }
+    if (tab === 'summary') loadSummary();
   }
 
   document.querySelectorAll('[data-back]').forEach(function (btn) {
@@ -1931,6 +1933,265 @@
       acts.appendChild(delBtn);
     }
     box.appendChild(acts);
+  }
+
+  // ===================== TỔNG KẾT =====================
+  // Chi tiêu: khoản đã tick của tháng đang chọn so với tháng liền trước còn dữ liệu.
+  // Đầu tư: biểu đồ 1 / 3 / 6 tháng cho từng quỹ (giá trị + %) hoặc sổ (số cộng dồn).
+  state.sumView = 'expenses';
+  state.sumRange = 6;
+  state.sumInvId = '';
+  state.sum = null;
+
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(parent, tag, attrs, text) {
+    var e = document.createElementNS(SVG_NS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    parent.appendChild(e);
+    return e;
+  }
+
+  function shortMonth(ym) { return ym.slice(5, 7) + '/' + ym.slice(2, 4); }
+  function tr(n) {
+    var v = n / 1e6;
+    return v.toLocaleString('vi-VN', { maximumFractionDigits: Math.abs(v) < 10 ? 1 : 0 }) + 'tr';
+  }
+
+  // Thang chia "đẹp" cho trục y
+  function niceScale(min, max, ticks) {
+    if (min === max) { var pad = Math.abs(min) * 0.1 || 1; min -= pad; max += pad; }
+    var span = max - min;
+    var step = Math.pow(10, Math.floor(Math.log10(span / ticks)));
+    var err = span / ticks / step;
+    if (err >= 7.5) step *= 10; else if (err >= 3.5) step *= 5; else if (err >= 1.5) step *= 2;
+    var lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+    var out = [];
+    for (var v = lo; v <= hi + step / 2; v += step) out.push(v);
+    return { lo: lo, hi: hi, ticks: out };
+  }
+
+  async function loadSummary() {
+    var res = await window.ApiClient.call('summary_get', { month_id: state.currentMonthId || undefined, range: state.sumRange });
+    if (!res.ok) { setSaveStatus('error', 'Không tải được tổng kết: ' + res.error.message, loadSummary); return; }
+    state.sum = res.data;
+    renderSummary();
+  }
+
+  function renderSummary() {
+    document.querySelectorAll('[data-sum]').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-sum') === state.sumView);
+    });
+    document.querySelectorAll('[data-range]').forEach(function (b) {
+      b.classList.toggle('on', Number(b.getAttribute('data-range')) === state.sumRange);
+    });
+    document.getElementById('sum-expenses').classList.toggle('hidden', state.sumView !== 'expenses');
+    document.getElementById('sum-investments').classList.toggle('hidden', state.sumView !== 'investments');
+    if (state.sumView === 'expenses') renderSumExpenses(); else renderSumInvestments();
+  }
+
+  document.querySelectorAll('[data-sum]').forEach(function (b) {
+    b.addEventListener('click', function () { state.sumView = b.getAttribute('data-sum'); renderSummary(); });
+  });
+  document.querySelectorAll('[data-range]').forEach(function (b) {
+    b.addEventListener('click', function () { state.sumRange = Number(b.getAttribute('data-range')); loadSummary(); });
+  });
+
+  function renderSumExpenses() {
+    var box = document.getElementById('sum-expenses');
+    box.textContent = '';
+    var d = state.sum;
+    if (!d || !d.month_exists) { box.appendChild(el('div', 'glass empty-row', 'Hãy tạo tháng trước.')); return; }
+    var e = d.expenses;
+    var label = window.Format.monthLabel(d.month_id);
+
+    var card = el('section', 'glass summary-card');
+    card.appendChild(el('p', 'summary-label', 'Tổng đã trả (khoản đã tick) ' + label));
+    card.appendChild(el('p', 'balance-value', window.Format.vnd(e.total_this)));
+    var cmp = el('p', 'note-text');
+    cmp.style.margin = '0';
+    if (!e.prev_month) {
+      cmp.textContent = 'Chưa có tháng trước để so sánh.';
+    } else {
+      cmp.appendChild(document.createTextNode('So với ' + window.Format.monthLabel(e.prev_month) +
+        (e.prev_is_adjacent ? '' : ' (tháng gần nhất còn dữ liệu)') + ': '));
+      var pct = e.total_prev ? Math.round(e.total_diff / e.total_prev * 1000) / 10 : null;
+      var txt = (e.total_diff > 0 ? '+' : e.total_diff < 0 ? '−' : '') + window.Format.vnd(Math.abs(e.total_diff)) +
+        (pct !== null ? ' (' + (pct > 0 ? '+' : pct < 0 ? '−' : '') + Math.abs(pct).toLocaleString('vi-VN') + '%)' : '');
+      cmp.appendChild(el('b', e.total_diff > 0 ? 'spend-up' : e.total_diff < 0 ? 'spend-down' : '', txt));
+    }
+    card.appendChild(cmp);
+    box.appendChild(card);
+
+    var list = el('section', 'glass list-card');
+    var lh = el('div', 'list-header');
+    lh.appendChild(el('h2', '', 'Từng khoản đã tick'));
+    list.appendChild(lh);
+    if (e.rows.length === 0) {
+      list.appendChild(el('div', 'empty-row', 'Chưa có khoản nào được tick ở ' + label + '.'));
+      box.appendChild(list);
+      return;
+    }
+    var lg = el('div', 'legend');
+    lg.innerHTML = '';
+    var l1 = el('span'); var i1 = el('i'); i1.style.background = 'var(--series-1)'; l1.appendChild(i1); l1.appendChild(document.createTextNode(shortMonth(d.month_id)));
+    lg.appendChild(l1);
+    if (e.prev_month) {
+      var l2 = el('span'); var i2 = el('i'); i2.style.background = 'var(--series-prev)'; l2.appendChild(i2); l2.appendChild(document.createTextNode(shortMonth(e.prev_month)));
+      lg.appendChild(l2);
+    }
+    list.appendChild(lg);
+
+    var max = 0;
+    e.rows.forEach(function (r) { max = Math.max(max, r.this_amount, r.prev_amount || 0); });
+    e.rows.forEach(function (r) {
+      var row = el('div', 'cmp-row');
+      var top = el('div', 'cmp-top');
+      top.appendChild(el('span', '', r.name));
+      top.appendChild(el('b', '', window.Format.vnd(r.this_amount)));
+      row.appendChild(top);
+      var bars = el('div', 'cmp-bars');
+      var b1 = el('div', 'cmp-bar this'); b1.style.width = (max ? r.this_amount / max * 100 : 0) + '%';
+      bars.appendChild(b1);
+      if (e.prev_month) {
+        var b2 = el('div', 'cmp-bar prev'); b2.style.width = (max && r.prev_amount ? r.prev_amount / max * 100 : 0) + '%';
+        bars.appendChild(b2);
+      }
+      row.appendChild(bars);
+      if (e.prev_month) {
+        var sub = el('div', 'cmp-sub');
+        sub.appendChild(el('span', '', r.prev_amount === null ? 'Tháng trước: không có' : 'Tháng trước: ' + window.Format.vnd(r.prev_amount)));
+        if (r.prev_amount !== null && r.diff !== 0) {
+          sub.appendChild(el('span', r.diff > 0 ? 'spend-up' : 'spend-down', (r.diff > 0 ? '▲ +' : '▼ −') + window.Format.vnd(Math.abs(r.diff))));
+        } else if (r.prev_amount !== null) {
+          sub.appendChild(el('span', '', 'không đổi'));
+        }
+        row.appendChild(sub);
+      }
+      list.appendChild(row);
+    });
+    box.appendChild(list);
+  }
+
+  function renderSumInvestments() {
+    var body = document.getElementById('sum-inv-body');
+    body.textContent = '';
+    var d = state.sum;
+    if (!d || !d.month_exists) { body.appendChild(el('div', 'glass empty-row', 'Hãy tạo tháng trước.')); return; }
+    if (d.investments.length === 0) {
+      body.appendChild(el('div', 'glass empty-row', 'Chưa có quỹ hay sổ tiết kiệm nào. Thêm ở tab Đầu tư.'));
+      return;
+    }
+    if (!d.investments.some(function (x) { return x.id === state.sumInvId; })) state.sumInvId = d.investments[0].id;
+    var inv = d.investments.filter(function (x) { return x.id === state.sumInvId; })[0];
+
+    var pick = el('select', 'month-select inv-pick');
+    pick.setAttribute('aria-label', 'Chọn quỹ / sổ');
+    d.investments.forEach(function (x) {
+      var o = el('option', '', (x.kind === 'fund' ? '📈 ' : '🏦 ') + x.name + (x.status === 'active' ? '' : (x.kind === 'fund' ? ' (ngừng theo dõi)' : ' (đã tất toán)')));
+      o.value = x.id;
+      pick.appendChild(o);
+    });
+    pick.value = inv.id;
+    pick.addEventListener('change', function () { state.sumInvId = pick.value; renderSumInvestments(); });
+    body.appendChild(pick);
+
+    var card = el('section', 'glass summary-card chart');
+    var isFund = inv.kind === 'fund';
+    card.appendChild(el('p', 'summary-label', isFund ? inv.name + ' — giá trị đầu tháng' : inv.name + ' — số cộng dồn cuối tháng'));
+    var pts = inv.points;
+    var tip = el('p', 'chart-tip');
+    if (pts.length === 0) {
+      card.appendChild(el('p', 'row-sub', 'Chưa có dữ liệu trong ' + state.sumRange + ' tháng gần nhất.'));
+      body.appendChild(card);
+      return;
+    }
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    var W = 300, H = 180;
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Biểu đồ ' + inv.name);
+    card.appendChild(svg);
+    if (isFund) drawFundChart(svg, pts, W, H, tip); else drawSavingsChart(svg, pts, W, H, tip);
+    card.appendChild(tip);
+    if (isFund && inv.change) {
+      var ch = el('p', 'note-text');
+      ch.style.margin = '0';
+      ch.appendChild(document.createTextNode(state.sumRange + ' tháng (' + shortMonth(inv.change.from_month) + ' → ' + shortMonth(inv.change.to_month) + '): '));
+      ch.appendChild(el('b', pctClass(inv.change.pct), fmtPct(inv.change.pct)));
+      ch.appendChild(document.createTextNode(' • ' + window.Format.vnd(inv.change.from) + ' → ' + window.Format.vnd(inv.change.to)));
+      card.appendChild(ch);
+    }
+    body.appendChild(card);
+
+    // Bảng số liệu (xem số chính xác)
+    var list = el('section', 'glass list-card');
+    var lh = el('div', 'list-header'); lh.appendChild(el('h2', '', 'Số liệu')); list.appendChild(lh);
+    pts.slice().reverse().forEach(function (p) {
+      list.appendChild(invRow(isFund
+        ? { name: window.Format.monthLabel(p.month_id), amount: window.Format.vnd(p.value), amountSub: fmtPct(p.pct) || '—', amountSubClass: pctClass(p.pct) }
+        : { name: window.Format.monthLabel(p.month_id), amount: window.Format.vnd(p.total), amountSub: p.added ? '+' + window.Format.vnd(p.added) : 'không cộng', amountSubClass: p.added ? 'pct-up' : '' }));
+    });
+    body.appendChild(list);
+  }
+
+  function drawFundChart(svg, pts, W, H, tip) {
+    var L = 36, R = W - 14, T = 22, B = H - 24;
+    var vals = pts.map(function (p) { return p.value; });
+    var sc = niceScale(Math.min.apply(null, vals), Math.max.apply(null, vals), 3);
+    function Y(v) { return B - (B - T) * (v - sc.lo) / (sc.hi - sc.lo); }
+    sc.ticks.forEach(function (t) {
+      svgEl(svg, 'line', { x1: L, x2: W, y1: Y(t), y2: Y(t), stroke: 'var(--chart-grid)' });
+      svgEl(svg, 'text', { x: 0, y: Y(t) + 4 }, tr(t));
+    });
+    var step = pts.length > 1 ? (R - L - 10) / (pts.length - 1) : 0;
+    var xy = pts.map(function (p, i) { return [L + 10 + (pts.length > 1 ? i * step : (R - L - 10) / 2), Y(p.value)]; });
+    if (xy.length > 1) {
+      svgEl(svg, 'polyline', { points: xy.map(function (q) { return q.join(','); }).join(' '), fill: 'none', stroke: 'var(--series-1)', 'stroke-width': 2, 'stroke-linejoin': 'round' });
+    }
+    pts.forEach(function (p, i) {
+      var q = xy[i];
+      svgEl(svg, 'text', { x: q[0], y: H - 6, 'text-anchor': 'middle' }, shortMonth(p.month_id));
+      if (p.pct !== null && pts.length <= 7) {
+        svgEl(svg, 'text', { x: q[0], y: q[1] - 10, 'text-anchor': 'middle', 'font-weight': 600,
+          style: 'fill:' + (p.pct >= 0 ? 'var(--status-success)' : 'var(--status-error)') },
+          (p.pct > 0 ? '+' : p.pct < 0 ? '−' : '') + Math.abs(p.pct).toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + '%');
+      }
+      svgEl(svg, 'circle', { cx: q[0], cy: q[1], r: 4.5, fill: 'var(--series-1)', stroke: '#1B2430', 'stroke-width': 2 });
+      // vùng bấm lớn hơn điểm
+      var hit = svgEl(svg, 'circle', { cx: q[0], cy: q[1], r: 16, fill: 'transparent', style: 'cursor:pointer' });
+      hit.addEventListener('click', function () {
+        tip.textContent = window.Format.monthLabel(p.month_id) + ': ' + window.Format.vnd(p.value) + (p.pct !== null ? ' (' + fmtPct(p.pct) + ')' : '');
+      });
+    });
+    tip.textContent = 'Bấm vào điểm để xem số.';
+  }
+
+  function drawSavingsChart(svg, pts, W, H, tip) {
+    var L = 36, R = W - 4, T = 20, B = H - 24;
+    var sc = niceScale(0, Math.max.apply(null, pts.map(function (p) { return p.total; })), 3);
+    sc.lo = 0;
+    function Y(v) { return B - (B - T) * (v - sc.lo) / (sc.hi - sc.lo); }
+    sc.ticks.forEach(function (t) {
+      if (t < 0) return;
+      svgEl(svg, 'line', { x1: L, x2: W, y1: Y(t), y2: Y(t), stroke: 'var(--chart-grid)' });
+      svgEl(svg, 'text', { x: 0, y: Y(t) + 4 }, tr(t));
+    });
+    var cw = (R - L) / pts.length, bw = Math.min(28, cw * 0.6);
+    pts.forEach(function (p, i) {
+      var x = L + i * cw + (cw - bw) / 2, y = Y(p.total), h = B - y, r = Math.min(4, h, bw / 2);
+      var d = 'M' + x + ',' + B + 'V' + (y + r) + 'Q' + x + ',' + y + ' ' + (x + r) + ',' + y + 'H' + (x + bw - r) +
+        'Q' + (x + bw) + ',' + y + ' ' + (x + bw) + ',' + (y + r) + 'V' + B + 'Z';
+      svgEl(svg, 'path', { d: d, fill: 'var(--series-3)' });
+      svgEl(svg, 'text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle' }, shortMonth(p.month_id));
+      if (i === 0 || i === pts.length - 1) svgEl(svg, 'text', { x: x + bw / 2, y: y - 6, 'text-anchor': 'middle', 'class': 'v' }, tr(p.total));
+      var hit = svgEl(svg, 'rect', { x: L + i * cw, y: T, width: cw, height: B - T, fill: 'transparent', style: 'cursor:pointer' });
+      hit.addEventListener('click', function () {
+        tip.textContent = window.Format.monthLabel(p.month_id) + ': ' + window.Format.vnd(p.total) + (p.added ? ' (+' + window.Format.vnd(p.added) + ' trong tháng)' : '');
+      });
+    });
+    tip.textContent = 'Bấm vào cột để xem số.';
   }
 
   function initGoogleButton(retries) {

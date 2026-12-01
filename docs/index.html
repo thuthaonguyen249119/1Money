@@ -176,6 +176,23 @@
       <div id="inv-detail" class="hidden" style="display:flex; flex-direction:column; gap:12px;"></div>
     </section>
 
+    <!-- Tổng kết -->
+    <section id="tab-summary" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="seg" role="tablist" aria-label="Tổng kết">
+        <button type="button" class="seg-btn on" data-sum="expenses">Chi tiêu</button>
+        <button type="button" class="seg-btn" data-sum="investments">Đầu tư</button>
+      </div>
+      <div id="sum-expenses" style="display:flex; flex-direction:column; gap:12px;"></div>
+      <div id="sum-investments" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="seg" aria-label="Khoảng thời gian">
+          <button type="button" class="seg-btn" data-range="1">1 tháng</button>
+          <button type="button" class="seg-btn" data-range="3">3 tháng</button>
+          <button type="button" class="seg-btn on" data-range="6">6 tháng</button>
+        </div>
+        <div id="sum-inv-body" style="display:flex; flex-direction:column; gap:12px;"></div>
+      </div>
+    </section>
+
     <!-- Menu ☰ -->
     <section id="tab-more" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
       <section class="glass list-card">
@@ -211,6 +228,7 @@
     <button type="button" class="nav-item active" data-tab="expenses">Chi tiêu</button>
     <button type="button" class="nav-item" data-tab="incomes">Nguồn tiền</button>
     <button type="button" class="nav-item" data-tab="investments">Đầu tư</button>
+    <button type="button" class="nav-item" data-tab="summary">Tổng kết</button>
     <button type="button" class="nav-item" data-tab="more" aria-label="Thêm">☰</button>
   </nav>
 
