@@ -7,7 +7,7 @@
     monthData: null,
     templates: [],
     activeTab: 'expenses',
-    pinMode: 'unlock', // 'setup' | 'unlock'
+    pinMode: 'unlock',
     lastFailedFn: null
   };
 
@@ -38,6 +38,18 @@
   document.getElementById('btn-retry').addEventListener('click', function () {
     if (state.lastFailedFn) state.lastFailedFn();
   });
+
+  function createMoneyInput(initialAmount) {
+    var inp = document.createElement('input');
+    inp.type = 'text';
+    inp.inputMode = 'numeric';
+    inp.placeholder = 'Ví dụ: 1.000.000';
+    inp.value = (initialAmount === null || initialAmount === undefined) ? '' : window.Format.dots(initialAmount);
+    inp.addEventListener('input', function () {
+      inp.value = window.Format.dots(inp.value);
+    });
+    return inp;
+  }
 
   async function sha256(text) {
     if (window.crypto && window.crypto.subtle) {
@@ -174,7 +186,7 @@
   }
 
   async function loadMonth(monthId) {
-    setSaveStatus('saving', 'Đang tải tháng ' + monthId + '...');
+    setSaveStatus('saving', 'Đang tải ' + window.Format.monthLabel(monthId) + '...');
     try {
       var res = await window.ApiClient.call('month_get', { month_id: monthId });
       if (!res.ok) throw new Error(res.error.message);
@@ -194,7 +206,7 @@
     state.months.forEach(function (m) {
       var opt = document.createElement('option');
       opt.value = m.id;
-      opt.textContent = 'Tháng ' + m.year_month;
+      opt.textContent = window.Format.monthLabel(m.year_month);
       sel.appendChild(opt);
     });
   }
@@ -307,13 +319,11 @@
       renderMonthView();
       setSaveStatus('saved', 'Đã lưu');
     } catch (err) {
-      // Lỗi: giữ nguyên trạng thái đã lưu từ server và báo lỗi
       renderMonthView();
       setSaveStatus('error', 'Lỗi lưu tick: ' + err.message, function () { togglePaid(item); });
     }
   }
 
-  // Modal helpers
   var modalBackdrop = document.getElementById('modal-backdrop');
   var modalTitle = document.getElementById('modal-title');
   var modalBody = document.getElementById('modal-body');
@@ -330,6 +340,8 @@
     modalBody.textContent = '';
     modalActions.textContent = '';
 
+    var amtInput = createMoneyInput(item.amount);
+
     if (item.prev_amount !== null && item.prev_amount !== undefined) {
       var sug = document.createElement('div');
       sug.className = 'suggest-box';
@@ -339,7 +351,9 @@
       sugBtn.type = 'button';
       sugBtn.className = 'btn-secondary btn-sm';
       sugBtn.textContent = 'Dùng số này';
-      sugBtn.addEventListener('click', function () { amtInput.value = String(item.prev_amount); });
+      sugBtn.addEventListener('click', function () {
+        amtInput.value = window.Format.dots(item.prev_amount);
+      });
       sug.appendChild(sugTxt);
       sug.appendChild(sugBtn);
       modalBody.appendChild(sug);
@@ -348,13 +362,7 @@
     var f1 = document.createElement('div');
     f1.className = 'field';
     var l1 = document.createElement('label');
-    l1.textContent = 'Số tiền (để trống = Chưa nhập, 0 = 0 đ)';
-    var amtInput = document.createElement('input');
-    amtInput.type = 'number';
-    amtInput.inputMode = 'numeric';
-    amtInput.min = '0';
-    amtInput.step = '1';
-    amtInput.value = item.amount === null ? '' : String(item.amount);
+    l1.textContent = 'Số tiền VND (để trống = Chưa nhập, 0 = 0 đ)';
     f1.appendChild(l1);
     f1.appendChild(amtInput);
 
@@ -386,8 +394,7 @@
     btnSave.className = 'btn-primary';
     btnSave.textContent = 'Lưu';
     btnSave.addEventListener('click', async function () {
-      var rawAmt = amtInput.value.trim();
-      var amtVal = rawAmt === '' ? null : Number(rawAmt);
+      var amtVal = window.Format.parseVndInput(amtInput.value);
       errLine.textContent = '';
       setSaveStatus('saving', 'Đang lưu...');
       try {
@@ -413,26 +420,38 @@
     modalBackdrop.classList.remove('hidden');
   }
 
-  // Tạo tháng mới
   function openNewMonthModal() {
     modalTitle.textContent = 'Tạo tháng mới';
     modalBody.textContent = '';
     modalActions.textContent = '';
 
     var now = new Date();
-    var defYm = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
-    var f = document.createElement('div');
-    f.className = 'field';
-    var l = document.createElement('label');
-    l.textContent = 'Chọn tháng (YYYY-MM)';
-    var ymInput = document.createElement('input');
-    ymInput.type = 'month';
-    ymInput.value = defYm;
-    f.appendChild(l);
-    f.appendChild(ymInput);
-    var errLine = document.createElement('p');
-    errLine.style.color = 'var(--status-error)';
-    modalBody.appendChild(f);
+    var row = document.createElement('div');
+    row.style.display = 'grid';
+    row.style.gridTemplateColumns = '1fr 1fr';
+    row.style.gap = '10px';
+
+    var fM = document.createElement('div'); fM.className = 'field';
+    var lM = document.createElement('label'); lM.textContent = 'Tháng';
+    var selM = document.createElement('select'); selM.className = 'month-select';
+    for (var m = 1; m <= 12; m++) {
+      var opt = document.createElement('option');
+      opt.value = String(m).padStart(2, '0');
+      opt.textContent = 'Tháng ' + opt.value;
+      if (m === now.getMonth() + 1) opt.selected = true;
+      selM.appendChild(opt);
+    }
+    fM.appendChild(lM); fM.appendChild(selM);
+
+    var fY = document.createElement('div'); fY.className = 'field';
+    var lY = document.createElement('label'); lY.textContent = 'Năm';
+    var inpY = document.createElement('input'); inpY.type = 'number'; inpY.inputMode = 'numeric';
+    inpY.value = String(now.getFullYear());
+    fY.appendChild(lY); fY.appendChild(inpY);
+
+    row.appendChild(fM); row.appendChild(fY);
+    var errLine = document.createElement('p'); errLine.style.color = 'var(--status-error)';
+    modalBody.appendChild(row);
     modalBody.appendChild(errLine);
 
     var btnCancel = document.createElement('button');
@@ -446,9 +465,10 @@
     btnOk.className = 'btn-primary';
     btnOk.textContent = 'Tạo tháng';
     btnOk.addEventListener('click', async function () {
+      var ym = inpY.value.trim() + '-' + selM.value;
       setSaveStatus('saving', 'Đang tạo tháng...');
       try {
-        var res = await window.ApiClient.call('month_create', { year_month: ymInput.value });
+        var res = await window.ApiClient.call('month_create', { year_month: ym });
         if (!res.ok) throw new Error(res.error.message);
         state.monthData = res.data;
         state.currentMonthId = res.data.month.id;
@@ -457,7 +477,7 @@
         document.getElementById('month-select').value = state.currentMonthId;
         renderMonthView();
         renderIncomesView();
-        setSaveStatus('saved', 'Đã tạo tháng ' + state.currentMonthId);
+        setSaveStatus('saved', 'Đã tạo ' + window.Format.monthLabel(state.currentMonthId));
         closeModal();
       } catch (err) {
         errLine.textContent = err.message;
@@ -472,7 +492,6 @@
   document.getElementById('btn-new-month').addEventListener('click', openNewMonthModal);
   document.getElementById('btn-create-first-month').addEventListener('click', openNewMonthModal);
 
-  // Nguồn tiền
   function renderIncomesView() {
     if (!state.monthData) return;
     document.getElementById('income-total-val').textContent = window.Format.vnd(state.monthData.summary.total_income);
@@ -487,19 +506,14 @@
       info.className = 'row-click-area';
       info.addEventListener('click', function () { openIncomeModal(inc); });
 
-      var n = document.createElement('div');
-      n.className = 'row-name';
-      n.textContent = inc.name;
+      var n = document.createElement('div'); n.className = 'row-name'; n.textContent = inc.name;
       var a = document.createElement('div');
       a.className = 'row-amount' + (inc.amount === null ? ' is-empty' : '');
       a.textContent = window.Format.vnd(inc.amount);
-      info.appendChild(n);
-      info.appendChild(a);
+      info.appendChild(n); info.appendChild(a);
 
       var delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'btn-danger btn-sm';
-      delBtn.textContent = 'Xóa';
+      delBtn.type = 'button'; delBtn.className = 'btn-danger btn-sm'; delBtn.textContent = 'Xóa';
       delBtn.addEventListener('click', async function () {
         if (!confirm('Xóa nguồn tiền "' + inc.name + '"?')) return;
         setSaveStatus('saving', 'Đang xóa...');
@@ -514,8 +528,7 @@
         }
       });
 
-      row.appendChild(info);
-      row.appendChild(delBtn);
+      row.appendChild(info); row.appendChild(delBtn);
       listEl.appendChild(row);
     });
   }
@@ -523,8 +536,7 @@
   function openIncomeModal(existing) {
     if (!state.currentMonthId) return alert('Hãy tạo tháng trước.');
     modalTitle.textContent = existing ? 'Sửa nguồn tiền' : 'Thêm nguồn tiền';
-    modalBody.textContent = '';
-    modalActions.textContent = '';
+    modalBody.textContent = ''; modalActions.textContent = '';
 
     var f1 = document.createElement('div'); f1.className = 'field';
     var l1 = document.createElement('label'); l1.textContent = 'Tên nguồn tiền';
@@ -533,9 +545,8 @@
     f1.appendChild(l1); f1.appendChild(nameInp);
 
     var f2 = document.createElement('div'); f2.className = 'field';
-    var l2 = document.createElement('label'); l2.textContent = 'Số tiền';
-    var amtInp = document.createElement('input'); amtInp.type = 'number'; amtInp.inputMode = 'numeric'; amtInp.min = '0';
-    amtInp.value = (existing && existing.amount !== null) ? String(existing.amount) : '';
+    var l2 = document.createElement('label'); l2.textContent = 'Số tiền VND';
+    var amtInp = createMoneyInput(existing ? existing.amount : null);
     f2.appendChild(l2); f2.appendChild(amtInp);
 
     var errLine = document.createElement('p'); errLine.style.color = 'var(--status-error)';
@@ -546,14 +557,13 @@
 
     var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
     btnSave.addEventListener('click', async function () {
-      var rawAmt = amtInp.value.trim();
       setSaveStatus('saving', 'Đang lưu...');
       var res = await window.ApiClient.call('income_upsert', {
         id: existing ? existing.id : undefined,
         version: existing ? existing.version : undefined,
         month_id: state.currentMonthId,
         name: nameInp.value,
-        amount: rawAmt === '' ? null : Number(rawAmt)
+        amount: window.Format.parseVndInput(amtInp.value)
       });
       if (res.ok) {
         state.monthData = res.data;
@@ -573,7 +583,6 @@
   document.getElementById('btn-add-income').addEventListener('click', function () { openIncomeModal(null); });
   document.getElementById('btn-goto-incomes').addEventListener('click', function () { switchTab('incomes'); });
 
-  // Khoản mẫu
   async function loadTemplates() {
     var res = await window.ApiClient.call('template_list', {});
     if (res.ok) {
@@ -589,15 +598,12 @@
       var row = document.createElement('div');
       row.className = 'expense-row' + (tpl.is_active ? '' : ' is-paid');
 
-      var main = document.createElement('div');
-      main.className = 'row-main';
+      var main = document.createElement('div'); main.className = 'row-main';
       var n = document.createElement('div'); n.className = 'row-name'; n.textContent = tpl.name;
       var s = document.createElement('div'); s.className = 'row-sub'; s.textContent = tpl.is_active ? 'Đang dùng' : 'Đang ẩn';
       main.appendChild(n); main.appendChild(s);
 
-      var acts = document.createElement('div');
-      acts.className = 'row-actions';
-
+      var acts = document.createElement('div'); acts.className = 'row-actions';
       if (idx > 0) {
         var upBtn = document.createElement('button');
         upBtn.type = 'button'; upBtn.className = 'btn-secondary btn-sm'; upBtn.textContent = '↑';
@@ -621,10 +627,8 @@
         if (r.ok) loadTemplates();
       });
 
-      acts.appendChild(hideBtn);
-      acts.appendChild(delBtn);
-      row.appendChild(main);
-      row.appendChild(acts);
+      acts.appendChild(hideBtn); acts.appendChild(delBtn);
+      row.appendChild(main); row.appendChild(acts);
       listEl.appendChild(row);
     });
   }
@@ -632,9 +636,7 @@
   async function moveTemplate(idx, dir) {
     var arr = state.templates.slice();
     var target = idx + dir;
-    var tmp = arr[idx];
-    arr[idx] = arr[target];
-    arr[target] = tmp;
+    var tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp;
     var res = await window.ApiClient.call('template_reorder', {
       ordered_ids: arr.map(function (t) { return t.id; })
     });
@@ -663,7 +665,6 @@
     modalBackdrop.classList.remove('hidden');
   });
 
-  // Chuyển Tab
   function switchTab(tab) {
     state.activeTab = tab;
     ['expenses', 'incomes', 'templates', 'settings'].forEach(function (t) {
