@@ -341,8 +341,11 @@
     modalActions.textContent = '';
 
     var amtInput = createMoneyInput(item.amount);
+    // Khoản đã liên kết thẻ: số tiền do kỳ thẻ quyết định, không cho sửa trực tiếp ở đây
+    var isCardLinked = Boolean(item.card_id);
+    if (isCardLinked) amtInput.disabled = true;
 
-    if (item.prev_amount !== null && item.prev_amount !== undefined) {
+    if (!isCardLinked && item.prev_amount !== null && item.prev_amount !== undefined) {
       var sug = document.createElement('div');
       sug.className = 'suggest-box';
       var sugTxt = document.createElement('span');
@@ -365,6 +368,12 @@
     l1.textContent = 'Số tiền VND (để trống = Chưa nhập, 0 = 0 đ)';
     f1.appendChild(l1);
     f1.appendChild(amtInput);
+    if (isCardLinked) {
+      var cardHint = document.createElement('p');
+      cardHint.className = 'sub-text';
+      cardHint.textContent = 'Khoản này đã liên kết thẻ tín dụng. Số tiền được lấy từ mục 💳 Thẻ tín dụng, hãy sửa ở đó.';
+      f1.appendChild(cardHint);
+    }
 
     var f2 = document.createElement('div');
     f2.className = 'field';
@@ -394,16 +403,13 @@
     btnSave.className = 'btn-primary';
     btnSave.textContent = 'Lưu';
     btnSave.addEventListener('click', async function () {
-      var amtVal = window.Format.parseVndInput(amtInput.value);
       errLine.textContent = '';
       setSaveStatus('saving', 'Đang lưu...');
+      var payload = { id: item.id, note: noteInput.value, version: item.version };
+      // Không gửi amount cho khoản liên kết thẻ để server giữ nguyên số tiền từ kỳ thẻ
+      if (!isCardLinked) payload.amount = window.Format.parseVndInput(amtInput.value);
       try {
-        var res = await window.ApiClient.call('item_update', {
-          id: item.id,
-          amount: amtVal,
-          note: noteInput.value,
-          version: item.version
-        });
+        var res = await window.ApiClient.call('item_update', payload);
         if (!res.ok) throw new Error(res.error.message);
         state.monthData = res.data;
         renderMonthView();
@@ -677,7 +683,7 @@ document.getElementById('btn-add-template').addEventListener('click', function (
 
   function switchTab(tab) {
     state.activeTab = tab;
-    ['expenses', 'incomes', 'templates', 'settings'].forEach(function (t) {
+    ['expenses', 'incomes', 'templates', 'settings', 'cards'].forEach(function (t) {
       document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab);
     });
     document.querySelectorAll('.nav-item').forEach(function (btn) {
@@ -1111,18 +1117,22 @@ document.getElementById('btn-add-template').addEventListener('click', function (
     checkSession();
     initGoogleButton(20);
   });
-})();
 
-document.getElementById('btn-backup').addEventListener('click', function () {
+  document.getElementById('btn-backup').addEventListener('click', function () {
     var btn = document.getElementById('btn-backup');
     var st = document.getElementById('backup-status');
     runWithLock(btn, 'Đang sao lưu...', async function () {
       st.textContent = '';
-      var res = await window.ApiClient.call('backup_create', {});
-      if (res.ok) {
-        st.textContent = 'Đã lưu bản sao "' + res.data.file_name + '" vào thư mục 1Money_Backups trên Google Drive.';
-      } else {
-        st.textContent = 'Lỗi sao lưu: ' + (res.error ? res.error.message : 'Không rõ');
+      try {
+        var res = await window.ApiClient.call('backup_create', {});
+        if (res.ok) {
+          st.textContent = 'Đã lưu bản sao "' + res.data.file_name + '" vào thư mục 1Money_Backups trên Google Drive.';
+        } else {
+          st.textContent = 'Lỗi sao lưu: ' + (res.error ? res.error.message : 'Không rõ');
+        }
+      } catch (err) {
+        st.textContent = 'Lỗi sao lưu: ' + err.message;
       }
     });
   });
+})();
