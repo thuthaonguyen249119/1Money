@@ -45,8 +45,11 @@ function doPost(e) {
         }
       }
 
-      var result = handlePartAAction(action, data, requestId);
+       var result = action.indexOf('card_') === 0
+        ? handlePartBAction(action, data, requestId)
+        : handlePartAAction(action, data, requestId);
 
+        
       if (isMutation && requestId && result.ok) {
         CacheService.getScriptCache().put('REQ_' + requestId, JSON.stringify(result), 600);
       }

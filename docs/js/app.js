@@ -674,6 +674,7 @@
       btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
     });
     if (tab === 'templates') loadTemplates();
+    if (tab === 'cards') loadCards();
   }
 
   document.querySelectorAll('.nav-item').forEach(function (btn) {
@@ -681,6 +682,392 @@
       switchTab(btn.getAttribute('data-tab'));
     });
   });
+
+// --- PHẦN B: THẺ TÍN DỤNG ---
+  state.cards = [];
+  state.selectedCardId = '';
+  state.cardPeriodData = null;
+
+  document.getElementById('btn-goto-cards').addEventListener('click', function () {
+    switchTab('cards');
+  });
+  document.getElementById('btn-back-expenses').addEventListener('click', function () {
+    switchTab('expenses');
+    if (state.currentMonthId) loadMonth(state.currentMonthId);
+  });
+
+  async function loadCards() {
+    var res = await window.ApiClient.call('card_list', {});
+    if (res.ok) {
+      state.cards = res.data.cards;
+      renderCardList();
+      if (state.selectedCardId && state.currentMonthId) {
+        await loadCardPeriod(state.selectedCardId);
+      }
+    }
+  }
+
+  function renderCardList() {
+    var listEl = document.getElementById('card-list');
+    listEl.textContent = '';
+    if (state.cards.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'expense-row';
+      empty.textContent = 'Chưa có thẻ nào. Bạn vẫn dùng được đầy đủ Phần A.';
+      listEl.appendChild(empty);
+      return;
+    }
+    state.cards.forEach(function (c) {
+      var row = document.createElement('div');
+      row.className = 'expense-row' + (c.is_active ? '' : ' is-paid');
+
+      var info = document.createElement('div');
+      info.className = 'row-click-area';
+      info.addEventListener('click', function () {
+        if (!state.currentMonthId) return alert('Hãy tạo ít nhất 1 tháng trước.');
+        state.selectedCardId = c.id;
+        loadCardPeriod(c.id);
+      });
+
+      var main = document.createElement('div'); main.className = 'row-main';
+      var n = document.createElement('div'); n.className = 'row-name';
+      n.textContent = c.name + (c.is_active ? '' : ' (Ngừng dùng)');
+      var sub = document.createElement('div'); sub.className = 'row-sub';
+      var parts = [];
+      if (c.statement_day) parts.push('Chốt ngày ' + c.statement_day);
+      if (c.due_day) parts.push('Hạn ngày ' + c.due_day);
+      if (c.note) parts.push(c.note);
+      sub.textContent = parts.join(' • ') || 'Bấm để nhập chi tiêu tháng';
+      main.appendChild(n); main.appendChild(sub);
+      info.appendChild(main);
+
+      var acts = document.createElement('div'); acts.className = 'row-actions';
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button'; editBtn.className = 'btn-secondary btn-sm'; editBtn.textContent = 'Sửa';
+      editBtn.addEventListener('click', function () { openCardModal(c); });
+      acts.appendChild(editBtn);
+
+      if (c.has_history) {
+        var hideBtn = document.createElement('button');
+        hideBtn.type = 'button'; hideBtn.className = 'btn-secondary btn-sm';
+        hideBtn.textContent = c.is_active ? 'Ẩn' : 'Bật';
+        hideBtn.addEventListener('click', async function () {
+          if (!confirm((c.is_active ? 'Ngừng sử dụng (ẩn) thẻ "' : 'Bật lại thẻ "') + c.name + '"?')) return;
+          var r = await window.ApiClient.call('card_hide', { id: c.id, is_active: !c.is_active, version: c.version });
+          if (r.ok) loadCards();
+        });
+        acts.appendChild(hideBtn);
+      } else {
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button'; delBtn.className = 'btn-danger btn-sm'; delBtn.textContent = 'Xóa';
+        delBtn.addEventListener('click', async function () {
+          if (!confirm('Xóa hẳn thẻ "' + c.name + '"?')) return;
+          var r = await window.ApiClient.call('card_delete', { id: c.id });
+          if (r.ok) {
+            if (state.selectedCardId === c.id) {
+              state.selectedCardId = '';
+              document.getElementById('card-period-box').classList.add('hidden');
+            }
+            loadCards();
+          } else {
+            alert(r.error.message);
+          }
+        });
+        acts.appendChild(delBtn);
+      }
+
+      row.appendChild(info); row.appendChild(acts);
+      listEl.appendChild(row);
+    });
+  }
+
+  function openCardModal(existing) {
+    modalTitle.textContent = existing ? 'Sửa thẻ' : 'Thêm thẻ mới';
+    modalBody.textContent = ''; modalActions.textContent = '';
+
+    var f1 = document.createElement('div'); f1.className = 'field';
+    var l1 = document.createElement('label'); l1.textContent = 'Tên thẻ (bắt buộc)';
+    var nameInp = document.createElement('input'); nameInp.type = 'text';
+    nameInp.value = existing ? existing.name : '';
+    f1.appendChild(l1); f1.appendChild(nameInp);
+
+    var f2 = document.createElement('div'); f2.className = 'field';
+    var l2 = document.createElement('label'); l2.textContent = 'Ngày chốt sao kê (1-31, tham khảo)';
+    var stmtInp = document.createElement('input'); stmtInp.type = 'number'; stmtInp.inputMode = 'numeric';
+    stmtInp.value = (existing && existing.statement_day) ? String(existing.statement_day) : '';
+    f2.appendChild(l2); f2.appendChild(stmtInp);
+
+    var f3 = document.createElement('div'); f3.className = 'field';
+    var l3 = document.createElement('label'); l3.textContent = 'Ngày đến hạn (1-31, tham khảo)';
+    var dueInp = document.createElement('input'); dueInp.type = 'number'; dueInp.inputMode = 'numeric';
+    dueInp.value = (existing && existing.due_day) ? String(existing.due_day) : '';
+    f3.appendChild(l3); f3.appendChild(dueInp);
+
+    var f4 = document.createElement('div'); f4.className = 'field';
+    var l4 = document.createElement('label'); l4.textContent = 'Ghi chú (không lưu số thẻ, CVV, OTP)';
+    var noteInp = document.createElement('input'); noteInp.type = 'text';
+    noteInp.value = existing ? (existing.note || '') : '';
+    f4.appendChild(l4); f4.appendChild(noteInp);
+
+    var errLine = document.createElement('p'); errLine.style.color = 'var(--status-error)';
+    modalBody.appendChild(f1); modalBody.appendChild(f2); modalBody.appendChild(f3); modalBody.appendChild(f4); modalBody.appendChild(errLine);
+
+    var btnCancel = document.createElement('button'); btnCancel.type = 'button'; btnCancel.className = 'btn-secondary'; btnCancel.textContent = 'Đóng';
+    btnCancel.addEventListener('click', closeModal);
+    var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
+    btnSave.addEventListener('click', async function () {
+      var res = await window.ApiClient.call('card_upsert', {
+        id: existing ? existing.id : undefined,
+        version: existing ? existing.version : undefined,
+        name: nameInp.value,
+        statement_day: stmtInp.value.trim() === '' ? null : Number(stmtInp.value),
+        due_day: dueInp.value.trim() === '' ? null : Number(dueInp.value),
+        note: noteInp.value
+      });
+      if (res.ok) { closeModal(); loadCards(); }
+      else { errLine.textContent = res.error.message; }
+    });
+    modalActions.appendChild(btnCancel); modalActions.appendChild(btnSave);
+    modalBackdrop.classList.remove('hidden');
+  }
+
+  document.getElementById('btn-add-card').addEventListener('click', function () { openCardModal(null); });
+
+  async function loadCardPeriod(cardId) {
+    setSaveStatus('saving', 'Đang tải kỳ thẻ...');
+    var res = await window.ApiClient.call('card_period_get', { month_id: state.currentMonthId, card_id: cardId });
+    if (!res.ok) {
+      setSaveStatus('error', res.error.message);
+      return;
+    }
+    state.cardPeriodData = res.data;
+    setSaveStatus(null);
+    renderCardPeriod();
+  }
+
+  function renderCardPeriod() {
+    var box = document.getElementById('card-period-box');
+    var d = state.cardPeriodData;
+    if (!d) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    box.textContent = '';
+
+    var title = document.createElement('h3');
+    title.style.margin = '0 0 8px';
+    title.textContent = d.card.name + ' — ' + window.Format.monthLabel(d.month_id);
+    box.appendChild(title);
+
+    if (!d.period) {
+      var p = document.createElement('p');
+      p.className = 'sub-text';
+      p.textContent = 'Chọn 1 khoản có sẵn trong tháng để liên kết với thẻ này (hoặc tạo khoản mới):';
+      box.appendChild(p);
+
+      var sel = document.createElement('select');
+      sel.className = 'month-select';
+      sel.style.width = '100%';
+      sel.style.marginBottom = '10px';
+      d.unlinked_items.forEach(function (it) {
+        var opt = document.createElement('option');
+        opt.value = it.id;
+        opt.textContent = it.name + ' (' + window.Format.vnd(it.amount) + ')';
+        sel.appendChild(opt);
+      });
+      box.appendChild(sel);
+
+      var acts = document.createElement('div');
+      acts.style.display = 'flex'; acts.style.flexDirection = 'column'; acts.style.gap = '8px';
+      if (d.unlinked_items.length > 0) {
+        var linkBtn = document.createElement('button');
+        linkBtn.type = 'button'; linkBtn.className = 'btn-primary';
+        linkBtn.textContent = 'Liên kết khoản đã chọn';
+        linkBtn.addEventListener('click', async function () {
+          var r = await window.ApiClient.call('card_link_item', {
+            month_id: d.month_id, card_id: d.card.id, month_item_id: sel.value
+          });
+          if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); }
+          else alert(r.error.message);
+        });
+        acts.appendChild(linkBtn);
+      }
+      var newBtn = document.createElement('button');
+      newBtn.type = 'button'; newBtn.className = 'btn-secondary';
+      newBtn.textContent = '+ Tạo khoản mới "' + d.card.name + '"';
+      newBtn.addEventListener('click', async function () {
+        var r = await window.ApiClient.call('card_link_item', {
+          month_id: d.month_id, card_id: d.card.id, create_new_item: true
+        });
+        if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); }
+        else alert(r.error.message);
+      });
+      acts.appendChild(newBtn);
+      box.appendChild(acts);
+      return;
+    }
+
+    var linkedInfo = document.createElement('p');
+    linkedInfo.className = 'sub-text';
+    linkedInfo.textContent = 'Đang liên kết khoản: ' + (d.linked_item ? d.linked_item.name : '') +
+      ' • Tổng hiện tại: ' + window.Format.vnd(d.linked_item ? d.linked_item.amount : null);
+    box.appendChild(linkedInfo);
+
+    // Chuyển chế độ Total <-> Detail
+    var modeRow = document.createElement('div');
+    modeRow.className = 'quick-actions';
+    modeRow.style.marginBottom = '14px';
+
+    var btnTotal = document.createElement('button');
+    btnTotal.type = 'button';
+    btnTotal.className = d.period.mode === 'total' ? 'btn-primary' : 'btn-secondary';
+    btnTotal.textContent = 'Nhập tổng';
+    btnTotal.addEventListener('click', function () {
+      if (d.period.mode === 'total') return;
+      var msg = 'Chuyển sang Nhập tổng: sẽ điền sẵn tổng chi tiết (' + window.Format.vnd(d.detail_total) +
+        '). Các dòng chi tiết cũ vẫn giữ nguyên ở trạng thái không tính. Xác nhận?';
+      if (!confirm(msg)) return;
+      switchCardMode(d.period, 'total');
+    });
+
+    var btnDetail = document.createElement('button');
+    btnDetail.type = 'button';
+    btnDetail.className = d.period.mode === 'detail' ? 'btn-primary' : 'btn-secondary';
+    btnDetail.textContent = 'Nhập chi tiết';
+    btnDetail.addEventListener('click', function () {
+      if (d.period.mode === 'detail') return;
+      var msg = 'Chuyển sang Nhập chi tiết: khoản sẽ dùng tổng các dòng chi tiết (' + window.Format.vnd(d.detail_total) +
+        '). Số nhập tổng cũ vẫn giữ lại. Xác nhận?';
+      if (!confirm(msg)) return;
+      switchCardMode(d.period, 'detail');
+    });
+
+    modeRow.appendChild(btnTotal); modeRow.appendChild(btnDetail);
+    box.appendChild(modeRow);
+
+    if (d.period.mode === 'total') {
+      var f = document.createElement('div'); f.className = 'field';
+      var l = document.createElement('label'); l.textContent = 'Tổng tiền thẻ tháng này (để trống = Chưa nhập)';
+      var inp = createMoneyInput(d.period.manual_total);
+      f.appendChild(l); f.appendChild(inp); box.appendChild(f);
+
+      var saveTotalBtn = document.createElement('button');
+      saveTotalBtn.type = 'button'; saveTotalBtn.className = 'btn-primary'; saveTotalBtn.style.width = '100%';
+      saveTotalBtn.textContent = 'Lưu tổng thẻ';
+      saveTotalBtn.addEventListener('click', async function () {
+        setSaveStatus('saving', 'Đang lưu...');
+        var r = await window.ApiClient.call('card_period_set_total', {
+          period_id: d.period.id,
+          version: d.period.version,
+          manual_total: window.Format.parseVndInput(inp.value)
+        });
+        if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã lưu'); }
+        else setSaveStatus('error', r.error.message);
+      });
+      box.appendChild(saveTotalBtn);
+    } else {
+      var addTxBtn = document.createElement('button');
+      addTxBtn.type = 'button'; addTxBtn.className = 'btn-primary'; addTxBtn.style.width = '100%'; addTxBtn.style.marginBottom = '10px';
+      addTxBtn.textContent = '+ Thêm dòng chi tiết';
+      addTxBtn.addEventListener('click', function () { openTxModal(d.period.id, null); });
+      box.appendChild(addTxBtn);
+
+      if (d.transactions.length === 0) {
+        var emptyTx = document.createElement('p');
+        emptyTx.className = 'sub-text';
+        emptyTx.textContent = 'Chưa có dòng nào (= Chưa nhập).';
+        box.appendChild(emptyTx);
+      } else {
+        d.transactions.forEach(function (tx) {
+          var row = document.createElement('div'); row.className = 'expense-row';
+          var info = document.createElement('div'); info.className = 'row-click-area';
+          info.addEventListener('click', function () { openTxModal(d.period.id, tx); });
+          var main = document.createElement('div'); main.className = 'row-main';
+          var nm = document.createElement('div'); nm.className = 'row-name'; nm.textContent = tx.description || '(Không mô tả)';
+          var sb = document.createElement('div'); sb.className = 'row-sub';
+          sb.textContent = (tx.tx_date ? window.Format.dateVN(tx.tx_date) : '') + (tx.note ? ' • ' + tx.note : '');
+          main.appendChild(nm); if (sb.textContent) main.appendChild(sb);
+          var am = document.createElement('div'); am.className = 'row-amount'; am.textContent = window.Format.vnd(tx.amount);
+          info.appendChild(main); info.appendChild(am);
+
+          var del = document.createElement('button');
+          del.type = 'button'; del.className = 'btn-danger btn-sm'; del.textContent = 'Xóa';
+          del.addEventListener('click', async function () {
+            if (!confirm('Xóa dòng chi tiết này?')) return;
+            var r = await window.ApiClient.call('card_tx_delete', { id: tx.id });
+            if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã xóa'); }
+          });
+          row.appendChild(info); row.appendChild(del);
+          box.appendChild(row);
+        });
+      }
+    }
+  }
+
+  async function switchCardMode(period, mode) {
+    setSaveStatus('saving', 'Đang chuyển chế độ...');
+    var r = await window.ApiClient.call('card_period_switch_mode', {
+      period_id: period.id, version: period.version, mode: mode
+    });
+    if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã lưu'); }
+    else setSaveStatus('error', r.error.message);
+  }
+
+  function openTxModal(periodId, existing) {
+    modalTitle.textContent = existing ? 'Sửa dòng chi tiết' : 'Thêm dòng chi tiết';
+    modalBody.textContent = ''; modalActions.textContent = '';
+
+    var f1 = document.createElement('div'); f1.className = 'field';
+    var l1 = document.createElement('label'); l1.textContent = 'Số tiền (bắt buộc)';
+    var amtInp = createMoneyInput(existing ? existing.amount : null);
+    f1.appendChild(l1); f1.appendChild(amtInp);
+
+    var f2 = document.createElement('div'); f2.className = 'field';
+    var l2 = document.createElement('label'); l2.textContent = 'Mô tả';
+    var descInp = document.createElement('input'); descInp.type = 'text';
+    descInp.value = existing ? (existing.description || '') : '';
+    f2.appendChild(l2); f2.appendChild(descInp);
+
+    var f3 = document.createElement('div'); f3.className = 'field';
+    var l3 = document.createElement('label'); l3.textContent = 'Ngày chi tiêu';
+    var dateInp = document.createElement('input'); dateInp.type = 'date';
+    dateInp.value = existing && existing.tx_date ? existing.tx_date : new Date().toISOString().slice(0, 10);
+    f3.appendChild(l3); f3.appendChild(dateInp);
+
+    var f4 = document.createElement('div'); f4.className = 'field';
+    var l4 = document.createElement('label'); l4.textContent = 'Ghi chú';
+    var noteInp = document.createElement('input'); noteInp.type = 'text';
+    noteInp.value = existing ? (existing.note || '') : '';
+    f4.appendChild(l4); f4.appendChild(noteInp);
+
+    var errLine = document.createElement('p'); errLine.style.color = 'var(--status-error)';
+    modalBody.appendChild(f1); modalBody.appendChild(f2); modalBody.appendChild(f3); modalBody.appendChild(f4); modalBody.appendChild(errLine);
+
+    var btnCancel = document.createElement('button'); btnCancel.type = 'button'; btnCancel.className = 'btn-secondary'; btnCancel.textContent = 'Đóng';
+    btnCancel.addEventListener('click', closeModal);
+    var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
+    btnSave.addEventListener('click', async function () {
+      var amt = window.Format.parseVndInput(amtInp.value);
+      if (amt === null) { errLine.textContent = 'Vui lòng nhập số tiền.'; return; }
+      var r = await window.ApiClient.call('card_tx_upsert', {
+        id: existing ? existing.id : undefined,
+        version: existing ? existing.version : undefined,
+        period_id: periodId,
+        amount: amt,
+        description: descInp.value,
+        tx_date: dateInp.value,
+        note: noteInp.value
+      });
+      if (r.ok) {
+        closeModal();
+        state.cardPeriodData = r.data;
+        renderCardPeriod();
+        setSaveStatus('saved', 'Đã lưu');
+      } else {
+        errLine.textContent = r.error.message;
+      }
+    });
+    modalActions.appendChild(btnCancel); modalActions.appendChild(btnSave);
+    modalBackdrop.classList.remove('hidden');
+  }
 
   function initGoogleButton(retries) {
     if (window.google && window.google.accounts && window.google.accounts.id) {

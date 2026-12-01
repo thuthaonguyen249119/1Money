@@ -17,7 +17,6 @@ function getSpreadsheet_() {
   return SpreadsheetApp.openById(sheetId);
 }
 
-// Chạy 1 lần trong Apps Script Editor để tạo đủ 8 sheet & 8 khoản mẫu
 function setupDatabaseOnce() {
   var ss = getSpreadsheet_();
   var names = Object.keys(SCHEMA);
@@ -34,7 +33,6 @@ function setupDatabaseOnce() {
     }
   }
 
-  // Tạo 8 khoản mẫu mặc định nếu bảng templates đang trống
   var existing = readTable_('templates');
   if (existing.length === 0) {
     var samples = ['Nhà', 'SOS', 'Thẻ HSBC', 'Thẻ VIB', 'Thẻ SC', 'TK riêng', 'TK chung', 'TK du lịch chung'];
@@ -62,6 +60,7 @@ function readTable_(tableName) {
   var sheet = ss.getSheetByName(tableName);
   if (!sheet || sheet.getLastRow() <= 1) return [];
 
+  var tz = Session.getScriptTimeZone();
   var headers = SCHEMA[tableName];
   var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues();
   var result = [];
@@ -77,6 +76,14 @@ function readTable_(tableName) {
         rowObj[key] = (cell === true || cell === 'TRUE' || cell === 'true');
       } else if (key === 'sort_order' || key === 'version' || key === 'statement_day' || key === 'due_day') {
         rowObj[key] = (cell === '' || cell === null) ? null : Number(cell);
+      } else if (cell instanceof Date) {
+        if (key === 'year_month' || key === 'month_id' || (tableName === 'months' && key === 'id')) {
+          rowObj[key] = Utilities.formatDate(cell, tz, 'yyyy-MM');
+        } else if (key === 'tx_date') {
+          rowObj[key] = Utilities.formatDate(cell, tz, 'yyyy-MM-dd');
+        } else {
+          rowObj[key] = cell.toISOString();
+        }
       } else {
         rowObj[key] = (cell === null || cell === undefined) ? '' : String(cell);
       }
@@ -92,8 +99,10 @@ function toSheetRow_(tableName, obj) {
   for (var c = 0; c < headers.length; c++) {
     var key = headers[c];
     var val = obj[key];
-    if (val === null || val === undefined) {
+    if (val === null || val === undefined || val === '') {
       row.push('');
+    } else if (key === 'id' || key === 'year_month' || key === 'month_id' || key === 'tx_date') {
+      row.push("'" + String(val));
     } else if (typeof val === 'string') {
       row.push(safeSheetText_(val));
     } else {
