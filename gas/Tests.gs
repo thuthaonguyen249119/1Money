@@ -116,3 +116,34 @@ function runCarryOverTests() {
 
   Logger.log('TAT CA TEST CHUYEN SO DU DEU DAT!');
 }
+
+
+// Test phần Đầu tư (hàm thuần, không đụng Sheets)
+function runInvestmentTests() {
+  // % quỹ so với tháng trước
+  assertEq_(computePct_(45200000, 41900000), 7.88, '% tăng 7,88');
+  assertEq_(computePct_(18700000, 18850000), -0.8, '% giảm -0,8');
+  assertEq_(computePct_(1000, null), null, 'Không có tháng trước -> null');
+  assertEq_(computePct_(1000, 0), null, 'Tháng trước = 0 -> null');
+
+  // Tháng trước gần nhất còn dữ liệu (tháng 10 đã xóa -> lấy tháng 9)
+  var values = [
+    { investment_id: 'f1', month_id: '2026-09', value: 38000000 },
+    { investment_id: 'f1', month_id: '2026-12', value: 45200000 },
+    { investment_id: 'f2', month_id: '2026-11', value: 1 }
+  ];
+  assertEq_(previousFundValue_('f1', '2026-12', values).month_id, '2026-09', 'Tháng trước gần nhất còn dữ liệu');
+  assertEq_(previousFundValue_('f1', '2026-09', values), null, 'Không có tháng trước');
+
+  // Sổ tiết kiệm: số dư ban đầu + các tháng (kể cả tháng đã xóa)
+  var inv = { id: 's1', opening_balance: 14000000 };
+  var entries = [
+    { investment_id: 's1', month_id: '2026-10', amount: 2000000 },
+    { investment_id: 's1', month_id: '2026-11', amount: 2500000 },
+    { investment_id: 's2', month_id: '2026-11', amount: 9 }
+  ];
+  assertEq_(computeSavingsTotal_(inv, entries), 18500000, 'Cộng dồn sổ = 14 + 2 + 2,5');
+  assertEq_(computeSavingsTotal_({ id: 's3', opening_balance: null }, []), 0, 'Sổ mới, không số dư ban đầu');
+
+  Logger.log('TAT CA TEST DAU TU DEU DAT!');
+}

@@ -164,8 +164,9 @@ function handleCardPeriodGet_(data) {
     return p.month_id === monthCheck.value && p.card_id === cardId;
   })[0];
 
+  var savingsMap = activeSavingsByTemplateMap_();
   var unlinkedItems = monthItems
-    .filter(function (it) { return !it.card_id; })
+    .filter(function (it) { return !it.card_id && !(it.template_id && savingsMap[it.template_id]); })
     .map(stripMeta_);
 
   if (!period) {
@@ -252,6 +253,9 @@ function handleCardLinkItem_(data, requestId) {
     if (!targetItem) return { ok: false, error: { code: 'NOT_FOUND', message: 'Không tìm thấy khoản để liên kết.' } };
     if (targetItem.card_id) {
       return { ok: false, error: { code: 'ITEM_TAKEN', message: 'Khoản này đã liên kết với một thẻ khác.' } };
+    }
+    if (findActiveSavingsByTemplate_(targetItem.template_id)) {
+      return { ok: false, error: { code: 'SAVINGS_LINKED', message: 'Khoản này đang gắn sổ tiết kiệm, không liên kết thẻ được.' } };
     }
     targetItem.card_id = card.id;
     targetItem.updated_at = now;
