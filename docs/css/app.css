@@ -365,3 +365,5 @@ input[type="text"], input[type="number"], input[type="password"], input[type="mo
 .calc-line { font-size: 13px; color: var(--text-secondary); background: rgba(0, 0, 0, 0.2);
   border-radius: 10px; padding: 8px 10px; margin: -4px 0 12px; }
 .empty-row { padding: 14px 16px; color: var(--text-secondary); font-size: 14px; }
+.note-text { font-size: 12px; color: var(--text-secondary); line-height: 1.45; margin: 0 0 10px; }
+.err-line { color: var(--status-error); font-size: 13px; margin: 0; }
