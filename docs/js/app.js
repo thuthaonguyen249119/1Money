@@ -646,20 +646,30 @@
     }
   }
 
-  document.getElementById('btn-add-template').addEventListener('click', function () {
+document.getElementById('btn-add-template').addEventListener('click', function () {
     modalTitle.textContent = 'Thêm khoản mẫu';
     modalBody.textContent = ''; modalActions.textContent = '';
     var f = document.createElement('div'); f.className = 'field';
     var l = document.createElement('label'); l.textContent = 'Tên khoản';
     var inp = document.createElement('input'); inp.type = 'text';
-    f.appendChild(l); f.appendChild(inp); modalBody.appendChild(f);
+    f.appendChild(l); f.appendChild(inp);
+    var errLine = document.createElement('p'); errLine.style.color = 'var(--status-error)';
+    modalBody.appendChild(f); modalBody.appendChild(errLine);
 
     var btnCancel = document.createElement('button'); btnCancel.type = 'button'; btnCancel.className = 'btn-secondary'; btnCancel.textContent = 'Đóng';
     btnCancel.addEventListener('click', closeModal);
     var btnSave = document.createElement('button'); btnSave.type = 'button'; btnSave.className = 'btn-primary'; btnSave.textContent = 'Lưu';
-    btnSave.addEventListener('click', async function () {
-      var res = await window.ApiClient.call('template_upsert', { name: inp.value });
-      if (res.ok) { closeModal(); loadTemplates(); }
+    btnSave.addEventListener('click', function () {
+      runWithLock(btnSave, 'Đang lưu...', async function () {
+        errLine.textContent = '';
+        var res = await window.ApiClient.call('template_upsert', { name: inp.value });
+        if (res.ok) {
+          closeModal();
+          await loadTemplates();
+        } else {
+          errLine.textContent = res.error ? res.error.message : 'Lỗi lưu khoản mẫu.';
+        }
+      });
     });
     modalActions.appendChild(btnCancel); modalActions.appendChild(btnSave);
     modalBackdrop.classList.remove('hidden');
@@ -1009,6 +1019,19 @@
     });
     if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã lưu'); }
     else setSaveStatus('error', r.error.message);
+  }
+
+  async function runWithLock(btn, loadingText, fn) {
+    if (btn.disabled) return;
+    var oldText = btn.textContent;
+    btn.disabled = true;
+    if (loadingText) btn.textContent = loadingText;
+    try {
+      await fn();
+    } finally {
+      btn.disabled = false;
+      if (loadingText) btn.textContent = oldText;
+    }
   }
 
   function openTxModal(periodId, existing) {
