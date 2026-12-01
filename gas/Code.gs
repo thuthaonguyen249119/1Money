@@ -7,12 +7,12 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var action = body.action || '';
     var data = body.data || {};
+    var requestId = body.request_id || '';
 
     if (action === 'auth_login') {
       return jsonResponse(handleAuthLogin(data.id_token));
     }
 
-    // Mọi action khác bắt buộc phải có phiên hợp lệ
     var session = verifySession(body.session_token);
     if (!session.ok) {
       return jsonResponse(session);
@@ -21,11 +21,7 @@ function doPost(e) {
     if (action === 'auth_me') {
       return jsonResponse({
         ok: true,
-        data: {
-          email: session.email,
-          expires_at: session.expires_at,
-          server_time: new Date().toISOString()
-        }
+        data: { email: session.email, expires_at: session.expires_at, server_time: new Date().toISOString() }
       });
     }
 
@@ -33,7 +29,32 @@ function doPost(e) {
       return jsonResponse(handleAuthLogout(body.session_token));
     }
 
-    return jsonResponse({ ok: false, error: { code: 'UNKNOWN_ACTION', message: 'Action không hợp lệ.' } });
+    // Các thao tác dữ liệu cần khóa LockService để tránh ghi đè đồng thời
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(15000)) {
+      return jsonResponse({ ok: false, error: { code: 'BUSY', message: 'Hệ thống đang bận, vui lòng thử lại.' } });
+    }
+
+    try {
+      var isMutation = action.indexOf('_list') === -1 && action.indexOf('_get') === -1;
+      if (isMutation && requestId) {
+        var cache = CacheService.getScriptCache();
+        var cached = cache.get('REQ_' + requestId);
+        if (cached) {
+          return jsonResponse(JSON.parse(cached));
+        }
+      }
+
+      var result = handlePartAAction(action, data, requestId);
+
+      if (isMutation && requestId && result.ok) {
+        CacheService.getScriptCache().put('REQ_' + requestId, JSON.stringify(result), 600);
+      }
+
+      return jsonResponse(result);
+    } finally {
+      lock.releaseLock();
+    }
   } catch (err) {
     return jsonResponse({
       ok: false,
