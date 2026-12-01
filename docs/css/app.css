@@ -320,7 +320,7 @@ input[type="text"], input[type="number"], input[type="password"], input[type="mo
   width: calc(100% - 28px);
   max-width: 412px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   padding: 6px;
   gap: 4px;
   z-index: 10;
@@ -367,3 +367,25 @@ input[type="text"], input[type="number"], input[type="password"], input[type="mo
 .empty-row { padding: 14px 16px; color: var(--text-secondary); font-size: 14px; }
 .note-text { font-size: 12px; color: var(--text-secondary); line-height: 1.45; margin: 0 0 10px; }
 .err-line { color: var(--status-error); font-size: 13px; margin: 0; }
+
+/* Tổng kết */
+:root { --series-1: #338ced; --series-3: #00a888; --series-prev: #8a96a3; --chart-grid: rgba(255, 255, 255, 0.12); }
+.seg { display: flex; gap: 6px; background: var(--surface-opaque); border: 1px solid var(--glass-border); border-radius: 12px; padding: 4px; }
+.seg-btn { flex: 1; min-height: 38px; border: none; border-radius: 9px; background: transparent; color: var(--text-secondary); font-size: 14px; font-weight: 600; }
+.seg-btn.on { background: var(--accent); color: var(--text-on-accent); }
+.cmp-row { padding: 10px 16px; border-top: 1px solid var(--glass-divider); }
+.cmp-top { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.cmp-top b { font-variant-numeric: tabular-nums; }
+.cmp-bars { margin: 6px 0 4px; display: flex; flex-direction: column; gap: 3px; }
+.cmp-bar { height: 10px; border-radius: 0 4px 4px 0; min-width: 2px; }
+.cmp-bar.this { background: var(--series-1); }
+.cmp-bar.prev { background: var(--series-prev); }
+.cmp-sub { font-size: 12px; color: var(--text-secondary); display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); padding: 0 16px 8px; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.spend-up { color: var(--status-error); }
+.spend-down { color: var(--status-success); }
+.chart svg text { fill: var(--text-secondary); font-size: 11px; font-family: inherit; }
+.chart svg text.v { fill: var(--text-primary); font-weight: 600; }
+.chart-tip { font-size: 13px; color: var(--text-primary); min-height: 18px; margin: 2px 0 0; }
+.inv-pick { width: 100%; }

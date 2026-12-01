@@ -147,3 +147,58 @@ function runInvestmentTests() {
 
   Logger.log('TAT CA TEST DAU TU DEU DAT!');
 }
+
+
+// Test phần Tổng kết (hàm thuần)
+function runSummaryTests() {
+  assertEq_(shiftMonth_('2026-01', -1), '2025-12', 'Lùi qua năm');
+  assertEq_(shiftMonth_('2026-12', 1), '2027-01', 'Tiến qua năm');
+  assertEq_(shiftMonth_('2026-12', -6), '2026-06', 'Lùi 6 tháng');
+  assertEq_(shiftMonth_('2026-11', -1), '2026-10', 'Tháng 10 (2 chữ số)');
+  assertEq_(shiftMonth_('2026-08', 1), '2026-09', 'Tháng 9');
+
+  // Chỉ tính khoản đã tick; ghép theo khoản mẫu kể cả khi đổi tên
+  var cmp = computeExpenseComparison_(
+    [
+      { template_id: 't1', name: 'Nhà', amount: 8000000, is_paid: true },
+      { template_id: 't2', name: 'Thẻ HSBC', amount: 4200000, is_paid: true },
+      { template_id: 't3', name: 'SOS', amount: 1500000, is_paid: false },   // chưa tick -> bỏ
+      { template_id: 't4', name: 'Điện', amount: null, is_paid: true }        // thiếu số -> bỏ
+    ],
+    [
+      { template_id: 't1', name: 'Tiền nhà', amount: 8000000, is_paid: true },
+      { template_id: 't2', name: 'Thẻ HSBC', amount: 2900000, is_paid: true },
+      { template_id: 't5', name: 'Internet', amount: 600000, is_paid: true }
+    ]
+  );
+  assertEq_(cmp.rows.length, 3, 'Số dòng so sánh');
+  assertEq_(cmp.rows[0].name, 'Nhà', 'Sắp theo tháng này, tên theo tháng này');
+  assertEq_(cmp.rows[1].diff, 1300000, 'Chênh lệch Thẻ HSBC');
+  assertEq_(cmp.rows[2].this_amount, 0, 'Khoản chỉ có tháng trước -> tháng này 0');
+  assertEq_(cmp.total_this, 12200000, 'Tổng tháng này chỉ khoản đã tick');
+  assertEq_(cmp.total_prev, 11500000, 'Tổng tháng trước');
+
+  // Quỹ: khoảng 3 tháng, % so với giá trị gần nhất trước đó
+  var vals = [
+    { investment_id: 'f', month_id: '2026-08', value: 100 },
+    { investment_id: 'f', month_id: '2026-10', value: 110 },
+    { investment_id: 'f', month_id: '2026-11', value: 99 }
+  ];
+  var fs = buildFundSeries_(vals, 'f', '2026-11', 3);
+  assertEq_(fs.points.length, 3, 'Quỹ 3 tháng: 08, 10, 11 (09 đã xóa)');
+  assertEq_(fs.points[1].pct, 10, '% tháng 10 so với tháng 8');
+  assertEq_(fs.change.pct, -1, 'Thay đổi cả khoảng');
+  assertEq_(buildFundSeries_(vals, 'f', '2026-11', 1).points.length, 2, 'Khoảng 1 tháng = 2 điểm');
+
+  // Sổ: cộng dồn cuối mỗi tháng, giữ tháng đã xóa (chỉ còn entry)
+  var ss = buildSavingsSeries_(
+    { id: 's', opening_balance: 10, created_at: '2026-09-15T00:00:00Z' },
+    [{ investment_id: 's', month_id: '2026-09', amount: 2 }, { investment_id: 's', month_id: '2026-11', amount: 3 }],
+    ['2026-10', '2026-11'], '2026-11', 3);
+  assertEq_(ss.length, 3, 'Sổ: 09 (tháng đã xóa), 10, 11');
+  assertEq_(ss[0].total, 12, 'Cuối 09');
+  assertEq_(ss[1].total, 12, 'Cuối 10 (không cộng)');
+  assertEq_(ss[2].total, 15, 'Cuối 11');
+
+  Logger.log('TAT CA TEST TONG KET DEU DAT!');
+}

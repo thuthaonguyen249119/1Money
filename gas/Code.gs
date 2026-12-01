@@ -49,7 +49,9 @@ function doPost(e) {
         ? handlePartBAction(action, data, requestId)
         : action.indexOf('inv_') === 0
           ? handleInvestmentAction(action, data, requestId)
-          : handlePartAAction(action, data, requestId);
+          : action.indexOf('summary_') === 0
+            ? handleSummaryAction(action, data)
+            : handlePartAAction(action, data, requestId);
 
         
       if (isMutation && requestId && result.ok) {
