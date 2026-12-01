@@ -45,9 +45,11 @@ function doPost(e) {
         }
       }
 
-       var result = action.indexOf('card_') === 0
+      var result = action.indexOf('card_') === 0
         ? handlePartBAction(action, data, requestId)
-        : handlePartAAction(action, data, requestId);
+        : action.indexOf('inv_') === 0
+          ? handleInvestmentAction(action, data, requestId)
+          : handlePartAAction(action, data, requestId);
 
         
       if (isMutation && requestId && result.ok) {

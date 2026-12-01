@@ -7,7 +7,14 @@ var SCHEMA = {
   cards: ['id', 'name', 'statement_day', 'due_day', 'note', 'is_active', 'created_at', 'updated_at', 'version'],
   card_periods: ['id', 'month_id', 'card_id', 'month_item_id', 'mode', 'manual_total', 'created_at', 'updated_at', 'version'],
   card_transactions: ['id', 'period_id', 'amount', 'description', 'tx_date', 'note', 'created_at', 'updated_at', 'version'],
-  audit_logs: ['id', 'timestamp', 'action', 'entity_type', 'entity_id', 'request_id', 'summary_json']
+  audit_logs: ['id', 'timestamp', 'action', 'entity_type', 'entity_id', 'request_id', 'summary_json'],
+  // Đầu tư. kind: 'fund' (quỹ, nhập giá trị đầu tháng) | 'savings' (sổ tiết kiệm, cộng dồn từ khoản chi cùng tên)
+  // status: 'active' | 'closed' (đã ngừng theo dõi / tất toán)
+  investments: ['id', 'kind', 'name', 'template_id', 'opening_balance', 'status', 'note', 'sort_order', 'closed_at', 'created_at', 'updated_at', 'version'],
+  // Giá trị đầu tháng của quỹ — xóa theo tháng khi xóa tháng
+  fund_values: ['id', 'investment_id', 'month_id', 'value', 'note', 'created_at', 'updated_at', 'version'],
+  // Số tiền cộng vào sổ mỗi tháng — KHÔNG xóa khi xóa tháng (chỉ xóa khi xóa sổ)
+  savings_entries: ['id', 'investment_id', 'month_id', 'month_item_id', 'amount', 'created_at', 'updated_at', 'version']
 };
 
 function getSpreadsheet_() {
@@ -84,7 +91,7 @@ function readTable_(tableName) {
     for (var c = 0; c < headers.length; c++) {
       var key = headers[c];
       var cell = values[r][c];
-      if (key === 'amount' || key === 'manual_total') {
+      if (key === 'amount' || key === 'manual_total' || key === 'value' || key === 'opening_balance') {
         rowObj[key] = (cell === '' || cell === null || cell === undefined) ? null : Number(cell);
       } else if (key === 'is_active' || key === 'is_paid' || key === 'is_carry_over') {
         rowObj[key] = (cell === true || cell === 'TRUE' || cell === 'true');

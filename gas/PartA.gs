@@ -78,10 +78,18 @@ function handleTemplateUpsert_(data, requestId) {
     if (Number(data.version) !== Number(found.version)) {
       return { ok: false, error: { code: 'CONFLICT_VERSION', message: 'Dữ liệu đã thay đổi ở thiết bị khác, vui lòng tải lại.' } };
     }
+    var renamedSavings = false;
+    if (found.name !== nameCheck.value) {
+      // Khoản mẫu gắn sổ tiết kiệm: đổi tên sổ + khoản của tháng đang mở theo (tên khoản chi = tên sổ)
+      var syncRes = syncSavingsNameFromTemplate_(found.id, nameCheck.value, requestId);
+      if (!syncRes.ok) return syncRes;
+      renamedSavings = syncRes.linked;
+    }
     found.name = nameCheck.value;
     found.updated_at = now;
     found.version = found.version + 1;
     updateRowByIndex_('templates', found._rowIndex, found);
+    if (renamedSavings) renameOpenMonthItems_(found.id, found.name);
     logAudit_('template_update', 'template', found.id, requestId, { name: found.name });
     return { ok: true, data: { template: stripMeta_(found) } };
   }
@@ -176,6 +184,9 @@ function handleTemplateDelete_(data, requestId) {
   var rows = readTable_('templates');
   var found = rows.filter(function (r) { return r.id === data.id; })[0];
   if (!found) return { ok: false, error: { code: 'NOT_FOUND', message: 'Không tìm thấy khoản mẫu.' } };
+  if (findActiveSavingsByTemplate_(found.id)) {
+    return { ok: false, error: { code: 'SAVINGS_LINKED', message: 'Khoản mẫu này đang gắn sổ tiết kiệm. Hãy tất toán sổ trước khi xóa.' } };
+  }
   deleteRowByIndex_('templates', found._rowIndex);
   logAudit_('template_delete', 'template', found.id, requestId, { name: found.name });
   return { ok: true, data: { deleted_id: found.id } };
@@ -234,6 +245,7 @@ function handleMonthGet_(data) {
 
   var monthObj = stripMeta_(month);
   monthObj.is_locked = isMonthLocked_(monthId, months);
+  var savingsMap = activeSavingsByTemplateMap_();
 
   return {
     ok: true,
@@ -245,6 +257,8 @@ function handleMonthGet_(data) {
           ? prevByTpl[it.template_id]
           : (it.name in prevByName ? prevByName[it.name] : null);
         obj.prev_amount = suggested;
+        var sv = it.template_id ? savingsMap[it.template_id] : null;
+        obj.savings_link = sv ? { investment_id: sv.id, name: sv.name } : null;
         return obj;
       }),
       incomes: incomes.map(stripMeta_),
@@ -428,6 +442,7 @@ function handleItemUpdate_(data, requestId) {
   found.version = found.version + 1;
   updateRowByIndex_('month_items', found._rowIndex, found);
   logAudit_('item_update', 'month_item', found.id, requestId, { amount: found.amount });
+  syncSavingsEntry_(found, requestId);
   return handleMonthGet_({ month_id: found.month_id });
 }
 
@@ -447,6 +462,7 @@ function handleItemTogglePaid_(data, requestId) {
   found.version = found.version + 1;
   updateRowByIndex_('month_items', found._rowIndex, found);
   logAudit_('item_toggle_paid', 'month_item', found.id, requestId, { is_paid: found.is_paid });
+  syncSavingsEntry_(found, requestId);
   return handleMonthGet_({ month_id: found.month_id });
 }
 
@@ -470,7 +486,9 @@ function handleMonthDelete_(data, requestId) {
     card_transactions: deleteRowsWhere_('card_transactions', function (t) { return periodIds[t.period_id]; }),
     card_periods: deleteRowsWhere_('card_periods', function (p) { return p.month_id === monthId; }),
     month_items: deleteRowsWhere_('month_items', function (it) { return it.month_id === monthId; }),
-    month_incomes: deleteRowsWhere_('month_incomes', function (inc) { return inc.month_id === monthId; })
+    month_incomes: deleteRowsWhere_('month_incomes', function (inc) { return inc.month_id === monthId; }),
+    // Giá trị quỹ của tháng bị xóa theo tháng; lịch sử cộng dồn sổ tiết kiệm (savings_entries) được GIỮ
+    fund_values: deleteRowsWhere_('fund_values', function (v) { return v.month_id === monthId; })
   };
   deleteRowByIndex_('months', month._rowIndex);
   logAudit_('month_delete', 'month', monthId, requestId, counts);
