@@ -10,6 +10,7 @@ function handlePartBAction(action, data, requestId) {
     case 'card_period_set_total': return handleCardPeriodSetTotal_(data, requestId);
     case 'card_tx_upsert': return handleCardTxUpsert_(data, requestId);
     case 'card_tx_delete': return handleCardTxDelete_(data, requestId);
+    case 'card_unlink_item': return handleCardUnlinkItem_(data, requestId);
     default:
       return { ok: false, error: { code: 'UNKNOWN_ACTION', message: 'Action không hợp lệ.' } };
   }
@@ -391,4 +392,41 @@ function handleCardTxDelete_(data, requestId) {
     return handleCardPeriodGet_({ month_id: period.month_id, card_id: period.card_id });
   }
   return { ok: true, data: {} };
+}
+
+// Hủy liên kết thẻ với khoản trong tháng: xóa hết dữ liệu thẻ của tháng đó (số tổng, các dòng chi tiết)
+// và đưa khoản về "Chưa nhập", không còn gắn thẻ -> người dùng sửa/xóa khoản tự do.
+// Nếu thẻ không còn kỳ nào ở tháng khác thì hết "lịch sử" và có thể xóa hẳn thẻ.
+function handleCardUnlinkItem_(data, requestId) {
+  var periods = readTable_('card_periods');
+  var period = periods.filter(function (p) { return p.id === data.period_id; })[0];
+  if (!period) return { ok: false, error: { code: 'NOT_FOUND', message: 'Không tìm thấy liên kết thẻ.' } };
+  if (Number(data.version) !== Number(period.version)) {
+    return { ok: false, error: { code: 'CONFLICT_VERSION', message: 'Dữ liệu đã thay đổi ở thiết bị khác, vui lòng tải lại.' } };
+  }
+  var blocked = checkMonthEditable_(period.month_id);
+  if (blocked) return blocked;
+
+  var txCount = deleteRowsWhere_('card_transactions', function (t) { return t.period_id === period.id; });
+
+  var items = readTable_('month_items');
+  var item = items.filter(function (it) { return it.id === period.month_item_id; })[0];
+  var oldAmount = item ? item.amount : null;
+  if (item) {
+    item.card_id = '';
+    item.amount = null;
+    item.updated_at = new Date().toISOString();
+    item.version = item.version + 1;
+    updateRowByIndex_('month_items', item._rowIndex, item);
+  }
+
+  // Đọc lại để lấy đúng chỉ số dòng (có thể đã thay đổi sau khi xóa dòng chi tiết ở sheet khác — an toàn)
+  var fresh = readTable_('card_periods').filter(function (p) { return p.id === period.id; })[0];
+  if (fresh) deleteRowByIndex_('card_periods', fresh._rowIndex);
+
+  logAudit_('card_unlink_item', 'card_period', period.id, requestId, {
+    card_id: period.card_id, item_id: period.month_item_id, old_amount: oldAmount,
+    manual_total: period.manual_total, tx_deleted: txCount
+  });
+  return handleCardPeriodGet_({ month_id: period.month_id, card_id: period.card_id });
 }

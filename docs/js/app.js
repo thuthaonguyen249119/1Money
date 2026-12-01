@@ -1238,7 +1238,7 @@
             month_id: d.month_id, card_id: d.card.id, month_item_id: sel.value
           });
           if (!r) return;
-          if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã liên kết'); }
+          if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); await loadCardsListOnly(); setSaveStatus('saved', 'Đã liên kết'); }
           else setSaveStatus('error', r.error.message);
         });
         acts.appendChild(linkBtn);
@@ -1252,7 +1252,7 @@
           month_id: d.month_id, card_id: d.card.id, create_new_item: true
         });
         if (!r) return;
-        if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); setSaveStatus('saved', 'Đã tạo khoản'); }
+        if (r.ok) { state.cardPeriodData = r.data; renderCardPeriod(); await loadCardsListOnly(); setSaveStatus('saved', 'Đã tạo khoản'); }
         else setSaveStatus('error', r.error.message);
       });
       acts.appendChild(newBtn);
@@ -1265,6 +1265,14 @@
     linkedInfo.textContent = 'Đang liên kết khoản: ' + (d.linked_item ? d.linked_item.name : '') +
       ' • Tổng hiện tại: ' + window.Format.vnd(d.linked_item ? d.linked_item.amount : null);
     box.appendChild(linkedInfo);
+
+    var unlinkBtn = document.createElement('button');
+    unlinkBtn.type = 'button'; unlinkBtn.className = 'btn-danger btn-sm';
+    unlinkBtn.style.marginBottom = '12px';
+    unlinkBtn.textContent = 'Hủy liên kết';
+    var unlinkTracker = makeRequestTracker();
+    unlinkBtn.addEventListener('click', function () { unlinkCard(d, unlinkBtn, unlinkTracker); });
+    box.appendChild(unlinkBtn);
 
     // Chuyển chế độ Total <-> Detail
     var modeRow = document.createElement('div');
@@ -1360,6 +1368,37 @@
         });
       }
     }
+  }
+
+  // Hủy liên kết: xóa số tổng + dòng chi tiết của thẻ trong tháng, khoản về "Chưa nhập".
+  // Chỉ hỏi xác nhận khi đã có dữ liệu.
+  async function unlinkCard(d, btn, tracker) {
+    var itemName = d.linked_item ? d.linked_item.name : '';
+    var hasData = d.period.manual_total !== null || d.transactions.length > 0 ||
+      (d.linked_item && d.linked_item.amount !== null);
+    if (hasData) {
+      var parts = [];
+      if (d.period.manual_total !== null) parts.push('số tổng ' + window.Format.vnd(d.period.manual_total));
+      if (d.transactions.length > 0) parts.push(d.transactions.length + ' dòng chi tiết');
+      var msg = 'Thẻ "' + d.card.name + '" đã có dữ liệu trong ' + window.Format.monthLabel(d.month_id) +
+        (parts.length ? ' (' + parts.join(', ') + ')' : '') + '.\n\nHủy liên kết sẽ XÓA HẾT dữ liệu này và đưa khoản "' +
+        itemName + '" về Chưa nhập. Bạn có chắc chắn xóa?';
+      if (!confirm(msg)) return;
+    }
+    setSaveStatus('saving', 'Đang hủy liên kết...');
+    var r = await lockedCall(btn, tracker, 'card_unlink_item', { period_id: d.period.id, version: d.period.version }, '...');
+    if (!r) return;
+    if (!r.ok) { setSaveStatus('error', r.error.message); return; }
+    state.cardPeriodData = r.data;
+    renderCardPeriod();
+    await loadCardsListOnly();
+    setSaveStatus('saved', 'Đã hủy liên kết "' + itemName + '"');
+  }
+
+  // Tải lại danh sách thẻ (để cập nhật nút Xóa/Ẩn) mà không tải lại kỳ thẻ
+  async function loadCardsListOnly() {
+    var res = await window.ApiClient.call('card_list', {});
+    if (res.ok) { state.cards = res.data.cards; renderCardList(); }
   }
 
   var switchingMode = false;
