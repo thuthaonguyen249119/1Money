@@ -476,16 +476,3 @@ function handleMonthDelete_(data, requestId) {
   logAudit_('month_delete', 'month', monthId, requestId, counts);
   return handleMonthList_();
 }
-
-// Sao chép toàn bộ file Google Sheets vào thư mục 1Money_Backups trên Drive
-function handleBackupCreate_(requestId) {
-  var ss = getSpreadsheet_();
-  var folderName = '1Money_Backups';
-  var it = DriveApp.getFoldersByName(folderName);
-  var folder = it.hasNext() ? it.next() : DriveApp.createFolder(folderName);
-  var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd_HHmm');
-  var fileName = '1Money_backup_' + stamp;
-  var copy = DriveApp.getFileById(ss.getId()).makeCopy(fileName, folder);
-  logAudit_('backup_create', 'backup', copy.getId(), requestId, { file_name: fileName });
-  return { ok: true, data: { file_name: fileName } };
-}
