@@ -1,0 +1,377 @@
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  min-height: 100vh;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: var(--text-primary);
+  background: linear-gradient(165deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 3 vùng sáng mờ đứng yên để tạo chiều sâu cho kính */
+.bg-glows {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(72px);
+  opacity: 0.32;
+}
+
+.glow-1 {
+  width: 240px;
+  height: 240px;
+  background: var(--accent);
+  top: -60px;
+  right: -70px;
+}
+
+.glow-2 {
+  width: 280px;
+  height: 280px;
+  background: var(--glow-secondary);
+  top: 260px;
+  left: -100px;
+}
+
+.glow-3 {
+  width: 220px;
+  height: 220px;
+  background: var(--accent-hover);
+  bottom: -60px;
+  right: -50px;
+  opacity: 0.20;
+}
+
+.app-shell {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: calc(14px + env(safe-area-inset-top)) 14px calc(96px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Lớp kính dùng chung cho thẻ tổng, khung danh sách, thanh điều hướng */
+.glass {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border-radius: var(--glass-radius);
+  box-shadow: var(--glass-shadow);
+}
+
+@supports not (backdrop-filter: blur(16px)) {
+  .glass {
+    background: var(--glass-bg-solid);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass {
+    background: var(--glass-bg-solid);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* Thanh trên: chọn tháng */
+.top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.brand-title {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.month-select {
+  min-height: var(--touch-min);
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  background: var(--surface-opaque);
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* Thẻ tổng quan số dư */
+.summary-card {
+  padding: 18px 16px;
+}
+
+.summary-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 0 0 4px;
+}
+
+.balance-value {
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.15;
+  margin: 0 0 14px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.balance-value.is-negative {
+  color: var(--status-error);
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--glass-divider);
+}
+
+.metric-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.metric-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.metric-val {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.metric-val.success { color: var(--status-success); }
+.metric-val.negative { color: var(--status-error); }
+
+/* Cảnh báo trạng thái (luôn có icon + chữ) */
+.alerts-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alert-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.35;
+  background: rgba(19, 25, 33, 0.72);
+  border: 1px solid var(--glass-border);
+}
+
+.alert-pill.warn {
+  border-color: rgba(254, 189, 105, 0.55);
+  color: var(--accent-hover);
+}
+
+.alert-pill.danger {
+  border-color: rgba(255, 138, 128, 0.65);
+  color: var(--status-error);
+}
+
+/* Lối vào nhanh */
+.quick-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.btn-action {
+  min-height: var(--touch-min);
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 600;
+  padding: 10px 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.btn-action.is-disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* Khung kính danh sách khoản (KHÔNG làm mờ từng dòng) */
+.list-card {
+  overflow: hidden;
+}
+
+.list-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--glass-divider);
+}
+
+.list-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.list-count {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.expense-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--glass-divider);
+  transition: background-color 0.15s ease;
+}
+
+.expense-row:last-child {
+  border-bottom: none;
+}
+
+.expense-row.is-paid {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* Nút tick tối thiểu 44x44px */
+.tick-btn {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 2px solid var(--glass-border);
+  background: rgba(19, 25, 33, 0.5);
+  color: var(--text-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.tick-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-name {
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.expense-row.is-paid .row-name {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+}
+
+.row-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.row-sub.warn-text {
+  color: var(--accent-hover);
+}
+
+.row-amount {
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-amount.is-empty {
+  color: var(--text-secondary);
+  font-weight: 500;
+  font-size: 13px;
+}
+
+/* Thanh điều hướng dưới cùng */
+.bottom-nav {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  width: calc(100% - 28px);
+  max-width: 412px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 6px;
+  gap: 4px;
+  z-index: 10;
+}
+
+.nav-item {
+  min-height: var(--touch-min);
+  border-radius: 14px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 6px 4px;
+}
+
+.nav-item.active {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .expense-row {
+    transition: none;
+  }
+}
