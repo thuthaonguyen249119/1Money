@@ -140,6 +140,25 @@
         </div>
       </section>
     </section>
+
+    <!-- Tab 5: Thẻ tín dụng (Phần B) -->
+    <section id="tab-cards" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
+      <section class="glass summary-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+          <h2 style="margin:0; font-size:18px;">💳 Thẻ tín dụng</h2>
+          <button id="btn-back-expenses" type="button" class="btn-secondary btn-sm">← Chi tiêu</button>
+        </div>
+        <p class="sub-text" style="margin-bottom:10px;">Chọn tháng chốt sao kê để nhập tổng hoặc chi tiết từng thẻ.</p>
+        <button id="btn-add-card" type="button" class="btn-primary" style="width:100%">+ Thêm thẻ mới</button>
+      </section>
+
+      <section class="glass list-card">
+        <div class="list-header"><h2>Danh sách thẻ</h2></div>
+        <div id="card-list"></div>
+      </section>
+
+      <section id="card-period-box" class="glass summary-card hidden"></section>
+    </section>
   </main>
 
   <nav id="bottom-nav" class="glass bottom-nav hidden" aria-label="Điều hướng">
@@ -148,25 +167,6 @@
     <button type="button" class="nav-item" data-tab="templates">Khoản mẫu</button>
     <button type="button" class="nav-item" data-tab="settings">Cài đặt</button>
   </nav>
-
-  <!-- Tab 5: Thẻ tín dụng (Phần B) -->
-  <section id="tab-cards" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-    <section class="glass summary-card">
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
-        <h2 style="margin:0; font-size:18px;">💳 Thẻ tín dụng</h2>
-        <button id="btn-back-expenses" type="button" class="btn-secondary btn-sm">← Chi tiêu</button>
-      </div>
-      <p class="sub-text" style="margin-bottom:10px;">Chọn tháng chốt sao kê để nhập tổng hoặc chi tiết từng thẻ.</p>
-      <button id="btn-add-card" type="button" class="btn-primary" style="width:100%">+ Thêm thẻ mới</button>
-    </section>
-
-    <section class="glass list-card">
-      <div class="list-header"><h2>Danh sách thẻ</h2></div>
-      <div id="card-list"></div>
-    </section>
-
-    <section id="card-period-box" class="glass summary-card hidden"></section>
-  </section>
 
   <!-- Modal dùng chung -->
   <div id="modal-backdrop" class="modal-backdrop hidden">
