@@ -12,238 +12,45 @@
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
-  <div class="bg-glows" aria-hidden="true">
-    <div class="glow glow-1"></div>
-    <div class="glow glow-2"></div>
-    <div class="glow glow-3"></div>
-  </div>
-
-  <!-- Màn hình Đăng nhập / Khóa PIN -->
-  <section id="auth-screen" class="center-screen">
+  <section id="auth-screen" class="center">
     <div class="glass auth-card">
       <h1>1Money</h1>
-      <p id="auth-status" class="sub-text">Đang kiểm tra phiên đăng nhập...</p>
-
-      <div id="login-box" class="hidden">
-        <div id="google-btn"></div>
-      </div>
-
-      <div id="pin-box" class="hidden">
-        <p id="pin-prompt" class="sub-text"></p>
-        <div class="field">
-          <label for="pin-input">Mã PIN 6 chữ số</label>
-          <input id="pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="off" />
-        </div>
-        <button id="btn-pin-submit" type="button" class="btn-primary" style="width:100%">Mở khóa</button>
-        <button id="btn-pin-reset" type="button" class="btn-secondary" style="width:100%; margin-top:10px">Đăng xuất & đăng nhập lại</button>
-      </div>
+      <p id="auth-status" class="sub">Đang kiểm tra phiên đăng nhập...</p>
+      <div id="google-btn" class="hidden"></div>
+      <form id="pin-box" class="hidden stack">
+        <p id="pin-prompt" class="sub"></p>
+        <label class="field"><span>Mã PIN 6 chữ số</span>
+          <input id="pin-input" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>
+        <button type="submit" class="btn-primary">Mở khóa</button>
+        <button id="btn-pin-reset" type="button">Đăng xuất & đăng nhập lại</button>
+      </form>
     </div>
   </section>
 
-  <!-- Giao diện App chính -->
-  <main id="app-screen" class="app-shell hidden">
-    <header class="glass top-bar">
-      <strong style="font-size:17px">1Money</strong>
-      <div class="top-controls">
-        <select id="month-select" class="month-select" aria-label="Chọn tháng"></select>
-        <button id="btn-new-month" type="button" class="btn-primary btn-sm">+ Tháng</button>
-      </div>
+  <div id="app-screen" class="shell hidden">
+    <header class="glass top">
+      <strong>1Money</strong>
+      <select id="month-select" aria-label="Tháng đang xem"></select>
+      <button id="btn-new-month" type="button" class="btn-primary">+ Tháng</button>
     </header>
-
-    <div id="save-bar" class="save-bar hidden">
-      <span id="save-text"></span>
-      <button id="btn-retry" type="button" class="btn-secondary btn-sm hidden">Thử lại</button>
-    </div>
-
-    <!-- Tab 1: Chi tiêu -->
-    <section id="tab-expenses">
-      <div id="no-month-box" class="glass summary-card hidden">
-        <p class="sub-text" style="margin-bottom:12px">Chưa có tháng nào trong dữ liệu. Hãy tạo tháng đầu tiên để bắt đầu.</p>
-        <button id="btn-create-first-month" type="button" class="btn-primary" style="width:100%">+ Tạo tháng đầu tiên</button>
-      </div>
-
-      <div id="month-content" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-        <section class="glass summary-card">
-          <p class="summary-label">Số dư hiện tại (sau các khoản đã tick)</p>
-          <p id="balance-val" class="balance-value">Chưa nhập</p>
-          <div class="metrics-grid">
-            <div class="metric-item">
-              <span class="metric-label">Đã trả</span>
-              <span id="paid-val" class="metric-val">0 đ</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-label">Còn phải trả</span>
-              <span id="unpaid-val" class="metric-val">0 đ</span>
-            </div>
-            <div class="metric-item">
-              <span class="metric-label">Dự kiến còn</span>
-              <span id="projected-val" class="metric-val">Chưa nhập</span>
-            </div>
-          </div>
-        </section>
-
-        <section id="alerts-box" class="alerts-box"></section>
-
-        <section class="quick-actions">
-          <button id="btn-goto-incomes" type="button" class="btn-secondary glass">💰 Nguồn tiền</button>
-          <button id="btn-goto-cards" type="button" class="btn-secondary glass">💳 Thẻ tín dụng</button>
-        </section>
-
-        <section class="glass list-card">
-          <div class="list-header">
-            <h2>Khoản phải chi</h2>
-            <span id="list-count" class="list-count"></span>
-          </div>
-          <div id="expense-list"></div>
-        </section>
-      </div>
-    </section>
-
-    <!-- Tab 2: Nguồn tiền -->
-    <section id="tab-incomes" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="alert-pill warn">
-        ℹ️ Đây là số tiền có <strong>TRƯỚC KHI</strong> trả các khoản trong danh sách (tránh trừ hai lần).
-      </div>
-      <section class="glass summary-card">
-        <p class="summary-label">Tổng nguồn tiền của tháng</p>
-        <p id="income-total-val" class="balance-value" style="margin-bottom:10px">Chưa nhập</p>
-        <button id="btn-add-income" type="button" class="btn-primary" style="width:100%">+ Thêm nguồn tiền</button>
-      </section>
-      <section class="glass list-card">
-        <div class="list-header"><h2>Danh sách nguồn tiền</h2></div>
-        <div id="income-list"></div>
-      </section>
-    </section>
-
-    <!-- Tab 3: Khoản mẫu -->
-    <section id="tab-templates" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="subpage-head"><button type="button" class="btn-secondary btn-sm" data-back>← Quay lại</button><h2>📋 Khoản mẫu</h2></div>
-      <section class="glass summary-card">
-        <p class="sub-text">Các khoản đang bật sẽ tự động sao chép khi tạo tháng mới.</p>
-        <button id="btn-add-template" type="button" class="btn-primary" style="width:100%">+ Thêm khoản mẫu</button>
-      </section>
-      <section class="glass list-card">
-        <div class="list-header"><h2>Khoản mẫu</h2></div>
-        <div id="template-list"></div>
-      </section>
-    </section>
-
-    <!-- Tab 4: Cài đặt -->
-    <section id="tab-settings" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="subpage-head"><button type="button" class="btn-secondary btn-sm" data-back>← Quay lại</button><h2>⚙️ Cài đặt</h2></div>
-      <section class="glass summary-card">
-        <p class="summary-label">Tài khoản đang đăng nhập</p>
-        <p id="settings-email" style="font-size:16px; font-weight:700; margin:0 0 16px"></p>
-        <div style="display:flex; flex-direction:column; gap:10px;">
-          <button id="btn-backup" type="button" class="btn-secondary">💾 Sao lưu dữ liệu lên Drive</button>
-          <p id="backup-status" class="sub-text" style="margin:0"></p>
-          <button id="btn-change-pin" type="button" class="btn-secondary">Đổi mã PIN 6 chữ số</button>
-          <button id="btn-logout" type="button" class="btn-danger">Đăng xuất</button>
-        </div>
-      </section>
-    </section>
-
-    <!-- Quản lý tháng -->
-    <section id="tab-months" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="subpage-head"><button type="button" class="btn-secondary btn-sm" data-back>← Quay lại</button><h2>🗓 Quản lý tháng</h2></div>
-      <section class="glass list-card">
-        <p class="sub-text" style="padding:14px 16px 0">Xóa bớt tháng cũ để bộ lọc tháng/năm ngắn lại. Xóa là xóa hẳn mọi dữ liệu của tháng đó (trừ lịch sử cộng dồn sổ tiết kiệm), không khôi phục được (nên sao lưu trước).</p>
-        <div id="month-manage-list"></div>
-      </section>
-    </section>
-
-    <!-- Đầu tư -->
-    <section id="tab-investments" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div id="inv-alerts" class="alerts-box"></div>
-      <div id="inv-main" style="display:flex; flex-direction:column; gap:12px;">
-        <section class="glass list-card">
-          <div class="list-header"><h2>Chứng chỉ quỹ</h2><span id="inv-fund-caption" class="list-count"></span></div>
-          <div id="inv-fund-list"></div>
-        </section>
-        <section class="glass list-card">
-          <div class="list-header"><h2>Sổ tiết kiệm (cộng dồn)</h2></div>
-          <div id="inv-savings-list"></div>
-        </section>
-        <section class="quick-actions">
-          <button id="btn-add-fund" type="button" class="btn-secondary glass">+ Thêm quỹ</button>
-          <button id="btn-add-savings" type="button" class="btn-secondary glass">+ Thêm sổ tiết kiệm</button>
-        </section>
-        <section id="inv-closed-box" class="glass list-card hidden">
-          <div class="list-header"><h2>Đã ngừng theo dõi / tất toán</h2></div>
-          <div id="inv-closed-list"></div>
-        </section>
-      </div>
-      <div id="inv-detail" class="hidden" style="display:flex; flex-direction:column; gap:12px;"></div>
-    </section>
-
-    <!-- Tổng kết -->
-    <section id="tab-summary" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="seg" role="tablist" aria-label="Tổng kết">
-        <button type="button" class="seg-btn on" data-sum="expenses">Chi tiêu</button>
-        <button type="button" class="seg-btn" data-sum="investments">Đầu tư</button>
-      </div>
-      <div id="sum-expenses" style="display:flex; flex-direction:column; gap:12px;"></div>
-      <div id="sum-investments" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-        <div class="seg" aria-label="Khoảng thời gian">
-          <button type="button" class="seg-btn" data-range="1">1 tháng</button>
-          <button type="button" class="seg-btn" data-range="3">3 tháng</button>
-          <button type="button" class="seg-btn on" data-range="6">6 tháng</button>
-        </div>
-        <div id="sum-inv-body" style="display:flex; flex-direction:column; gap:12px;"></div>
-      </div>
-    </section>
-
-    <!-- Menu ☰ -->
-    <section id="tab-more" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <section class="glass list-card">
-        <div class="list-header"><h2>Thêm</h2></div>
-        <div class="expense-row"><div class="row-click-area" data-goto="templates"><div class="row-main"><div class="row-name">📋 Khoản mẫu</div><div class="row-sub">Khoản chi cố định hằng tháng</div></div><div class="row-amount">›</div></div></div>
-        <div class="expense-row"><div class="row-click-area" data-goto="cards"><div class="row-main"><div class="row-name">💳 Thẻ tín dụng</div><div class="row-sub">Danh sách thẻ, liên kết khoản</div></div><div class="row-amount">›</div></div></div>
-        <div class="expense-row"><div class="row-click-area" data-goto="months"><div class="row-main"><div class="row-name">🗓 Quản lý tháng</div><div class="row-sub">Xóa bớt tháng cũ</div></div><div class="row-amount">›</div></div></div>
-        <div class="expense-row"><div class="row-click-area" data-goto="settings"><div class="row-main"><div class="row-name">⚙️ Cài đặt</div><div class="row-sub">Sao lưu, PIN, đăng xuất</div></div><div class="row-amount">›</div></div></div>
-      </section>
-    </section>
-
-    <!-- Tab 5: Thẻ tín dụng (Phần B) -->
-    <section id="tab-cards" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <section class="glass summary-card">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
-          <h2 style="margin:0; font-size:18px;">💳 Thẻ tín dụng</h2>
-          <button id="btn-back-expenses" type="button" class="btn-secondary btn-sm">← Quay lại</button>
-        </div>
-        <p class="sub-text" style="margin-bottom:10px;">Bấm vào thẻ để liên kết với khoản trong tháng đang chọn và nhập tổng hoặc chi tiết. Thẻ đã từng liên kết chỉ ẩn được; hủy hết liên kết (hoặc xóa các tháng có dùng thẻ) thì xóa hẳn được.</p>
-        <button id="btn-add-card" type="button" class="btn-primary" style="width:100%">+ Thêm thẻ mới</button>
-      </section>
-
-      <section class="glass list-card">
-        <div class="list-header"><h2>Danh sách thẻ</h2></div>
-        <div id="card-list"></div>
-      </section>
-
-      <section id="card-period-box" class="glass summary-card hidden"></section>
-    </section>
-  </main>
-
-  <nav id="bottom-nav" class="glass bottom-nav hidden" aria-label="Điều hướng">
-    <button type="button" class="nav-item active" data-tab="expenses">Chi tiêu</button>
-    <button type="button" class="nav-item" data-tab="incomes">Nguồn tiền</button>
-    <button type="button" class="nav-item" data-tab="investments">Đầu tư</button>
-    <button type="button" class="nav-item" data-tab="summary">Tổng kết</button>
-    <button type="button" class="nav-item" data-tab="more" aria-label="Thêm">☰</button>
-  </nav>
-
-  <!-- Modal dùng chung -->
-  <div id="modal-backdrop" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <h3 id="modal-title"></h3>
-      <div id="modal-body"></div>
-      <div id="modal-actions" class="modal-actions"></div>
-    </div>
+    <main id="view" class="stack"></main>
+    <nav class="nav" aria-label="Điều hướng">
+      <button type="button" data-tab="expenses">💸<br>Chi tiêu</button>
+      <button type="button" data-tab="incomes">💰<br>Nguồn tiền</button>
+      <button type="button" data-tab="cards">💳<br>Thẻ</button>
+      <button type="button" data-tab="invest">📈<br>Đầu tư</button>
+      <button type="button" data-tab="summary">📊<br>Summary</button>
+      <button type="button" data-tab="more">☰<br>Thêm</button>
+    </nav>
   </div>
+
+  <div id="modal" class="backdrop hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="js/config.js"></script>
   <script src="js/format.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/charts.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -1,28 +1,22 @@
 :root {
-  /* Bảng màu đề xuất */
   --bg-top: #131921;
   --bg-bottom: #232F3E;
   --accent: #FF9900;
   --accent-hover: #FEBD69;
   --glow-secondary: #007185;
-
   --text-primary: #FFFFFF;
   --text-secondary: #D5D9D9;
   --text-on-accent: #0F1111;
-
   --status-success: #6EE7B7;
   --status-error: #FF8A80;
-
-  /* Kính (Glassmorphism) */
+  --warn-bg: #FFF4C2;
+  --warn-text: #8A3D00;
   --glass-bg: rgba(255, 255, 255, 0.10);
   --glass-bg-solid: #232F3E;
   --glass-border: rgba(255, 255, 255, 0.20);
   --glass-divider: rgba(255, 255, 255, 0.12);
   --glass-blur: 16px;
   --glass-radius: 20px;
-  --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
-
-  /* Ô nhập & vùng đục hơn */
   --surface-opaque: rgba(19, 25, 33, 0.88);
   --touch-min: 44px;
 }

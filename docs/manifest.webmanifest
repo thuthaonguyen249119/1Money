@@ -1,16 +1,9 @@
 {
-  "name": "1Money - Chi tiêu tháng",
+  "name": "1Money - Quản lý tài chính tháng",
   "short_name": "1Money",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#131921",
   "theme_color": "#131921",
-  "icons": [
-    {
-      "src": "icons/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    }
-  ]
+  "icons": [{ "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }
