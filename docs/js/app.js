@@ -3,8 +3,9 @@
   var PIN_KEY = '1money_pin_hash', PIN_FAIL_KEY = '1money_pin_fails', PIN_MAX_FAILS = 5;
   var TYPES = { fixed: 'Cố định', variable: 'Không cố định', card: 'Thẻ tín dụng', adhoc: 'Phát sinh', invest: 'Đầu tư' };
   var moreSub = '', cardQuery = '', invQuery = '';
-  var charts = { spend: { range: 3, kind: 'bar' }, inv: { range: 3, kind: 'bar', item: '' } };
-  var data = null, tab = 'expenses', email = '', pinMode = 'unlock', busy = false, unlocked = false;
+  var data = null, tab = 'expenses', email = '', pinMode = 'unlock', unlocked = false;
+  // Đồng bộ: mọi yêu cầu xếp hàng lần lượt; tick hiện ngay trên máy rồi gửi gộp
+  var queue = Promise.resolve(), pending = {}, inflight = {}, tickTimer, wanted = '', switchSeq = 0, stateCache = {};
   var $ = function (id) { return document.getElementById(id); };
 
   // Tạo phần tử DOM; dữ liệu người dùng luôn đi qua text node, không dùng innerHTML
@@ -45,28 +46,121 @@
     toastTimer = setTimeout(function () { t.classList.add('hidden'); }, 4500);
   }
 
-  // Gửi thao tác, nhận lại toàn bộ trạng thái đã tính từ server
-  async function send(action, payload, requestId) {
-    if (busy) return false;
-    busy = true; document.body.style.cursor = 'progress';
-    if (action !== 'state_get') toast('Đang lưu...');
-    var body = Object.assign({ view_month: data && data.month_id }, payload || {});
-    var res = await Api.call(action, body, requestId);
-    busy = false; document.body.style.cursor = '';
-    if (!res.ok) {
-      var code = res.error.code;
-      if (/^SESSION_|^UNAUTHORIZED/.test(code)) { Api.setToken(''); showLogin(res.error.message); return false; }
-      toast(res.error.message, true);
-      if (code === 'CONFLICT' || code === 'NOT_FOUND') { await send('state_get', { month: data && data.month_id }); toast(res.error.message, true); }
-      else render();
-      return false;
-    }
-    data = res.data;
-    $('toast').classList.add('hidden');
-    if (data.notice) toast(data.notice);
-    else if (action !== 'state_get') toast('Đã lưu.');
+  function enqueue(job) {
+    var result = queue.then(job);
+    queue = result.catch(function (err) { console.error(err); });
+    return result;
+  }
+  function syncStatus(error) {
+    var n = Object.keys(pending).length + Object.keys(inflight).length, box = $('sync');
+    box.textContent = error || 'Đang lưu ' + n + ' thay đổi…';
+    box.className = 'sync' + (error ? ' error' : '') + (n || error ? '' : ' hidden');
+  }
+
+  // Áp 1 tick lên dữ liệu đang hiển thị và tính lại số dư dây chuyền
+  function applyTick(state, t) {
+    if (!state || state.month_id !== t.month) return;
+    var row = state.expenses.filter(function (e) { return e.id === t.id; })[0];
+    if (!row || row.is_paid === t.is_paid) return;
+    row.is_paid = t.is_paid;
+    var delta = (t.is_paid ? 1 : -1) * (row.amount || 0);
+    state.months.forEach(function (m) {
+      if (m.id === t.month) { m.paid += delta; m.unpaid -= delta; m.current_balance -= delta; }
+      else if (m.id > t.month) { m.prev_balance -= delta; m.total_income -= delta; m.current_balance -= delta; }
+    });
+  }
+  function accept(state) {
+    data = state; wanted = state.month_id;
+    [inflight, pending].forEach(function (set) { Object.keys(set).forEach(function (k) { applyTick(data, set[k]); }); });
+    stateCache[data.month_id] = data;
+  }
+
+  function tick(e, checked) {
+    var t = { id: e.id, month: data.month_id, is_paid: checked, amount: e.amount, tries: 0 };
+    pending[t.month + '|' + t.id] = t;
+    stateCache = {};
+    applyTick(data, t);
     render();
-    return true;
+    syncStatus();
+    clearTimeout(tickTimer);
+    tickTimer = setTimeout(flushTicks, 400);
+  }
+
+  function flushTicks() {
+    clearTimeout(tickTimer);
+    var keys = Object.keys(pending);
+    if (!keys.length) return;
+    var batch = pending;
+    pending = {};
+    Object.assign(inflight, batch);
+    var seq = switchSeq;
+    enqueue(async function () {
+      if (!data) return;
+      var items = keys.map(function (k) { return batch[k]; });
+      var res = await Api.call('paid_batch', { items: items, view_month: wanted });
+      // Bỏ khỏi hàng đang gửi, trừ khi đã có tick mới hơn cho cùng dòng
+      var current = keys.filter(function (k) { return inflight[k] === batch[k]; });
+      current.forEach(function (k) { delete inflight[k]; });
+      if (res.ok) {
+        // Đã chuyển sang tháng khác trong lúc chờ thì không ghi đè màn hình
+        if (seq === switchSeq) { accept(res.data); render(); }
+        syncStatus();
+        if (res.data.notice) toast(res.data.notice, true);
+        return;
+      }
+      if (/^SESSION_|^UNAUTHORIZED/.test(res.error.code)) { Api.setToken(''); showLogin(res.error.message + ' Các tick chưa lưu cần làm lại.'); return; }
+      var retry = res.error.code === Api.NETWORK_ERROR || res.error.code === 'BUSY';
+      var gaveUp = false;
+      current.forEach(function (k) {
+        if (pending[k]) return;
+        if (retry && batch[k].tries < 3) { batch[k].tries++; pending[k] = batch[k]; } else gaveUp = true;
+      });
+      if (Object.keys(pending).length) { syncStatus('Chưa lưu được, đang thử lại…'); tickTimer = setTimeout(flushTicks, 4000); }
+      else syncStatus();
+      if (gaveUp) {
+        toast('Không lưu được tick: ' + res.error.message, true);
+        var fresh = await Api.call('state_get', { month: wanted });
+        if (fresh.ok) { accept(fresh.data); render(); }
+      }
+    });
+  }
+
+  // Gửi thao tác, nhận lại toàn bộ trạng thái đã tính từ server
+  function send(action, payload, requestId) {
+    flushTicks();
+    var seq = switchSeq;
+    if (action !== 'state_get') toast('Đang lưu...');
+    return enqueue(async function () {
+      var body = Object.assign({ view_month: wanted }, payload || {});
+      var res = await Api.call(action, body, requestId);
+      if (!res.ok) {
+        var code = res.error.code;
+        if (/^SESSION_|^UNAUTHORIZED/.test(code)) { Api.setToken(''); showLogin(res.error.message); return false; }
+        if (code === 'CONFLICT' || code === 'NOT_FOUND') {
+          var fresh = await Api.call('state_get', { month: wanted });
+          if (fresh.ok) accept(fresh.data);
+        }
+        render(); toast(res.error.message, true);
+        return false;
+      }
+      if (action !== 'state_get') stateCache = {};
+      // Người dùng đã chuyển sang tháng khác thì bỏ kết quả cũ
+      if (seq === switchSeq) accept(res.data);
+      $('toast').classList.add('hidden');
+      if (res.data.notice) toast(res.data.notice);
+      else if (action !== 'state_get') toast('Đã lưu.');
+      render();
+      return true;
+    });
+  }
+
+  // Đổi tháng: hiện ngay bản đã xem (nếu có) rồi làm mới từ server
+  function switchMonth(id) {
+    switchSeq++;
+    wanted = id;
+    if (stateCache[id]) { data = stateCache[id]; render(); }
+    else toast('Đang tải tháng ' + F.month(id) + '...');
+    send('state_get', { month: id });
   }
 
   function ask(message) { return window.confirm(message); }
@@ -81,18 +175,51 @@
     return [input, list];
   }
 
+  // ---------- Ô ngày tháng theo thứ tự Ngày / Tháng / Năm ----------
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function dateInput(value, withDay) {
+    var parts = String(value).split('-').map(Number);
+    var y = parts[0], m = parts[1], d = parts[2] || 1;
+    function select(label, from, to, chosen, text) {
+      var n = el('select', { 'aria-label': label });
+      for (var i = from; i <= to; i++) n.append(el('option', { value: i }, text(i)));
+      n.value = chosen;
+      return n;
+    }
+    var year = select('Năm', Math.min(y, 2020), Math.max(y, new Date().getFullYear() + 5), y, String);
+    var month = select('Tháng', 1, 12, m, function (i) { return 'Th ' + pad(i); });
+    var day = withDay ? select('Ngày', 1, 31, d, pad) : null;
+    function fit() {
+      var max = new Date(+year.value, +month.value, 0).getDate(), keep = Math.min(+day.value, max);
+      day.textContent = '';
+      for (var i = 1; i <= max; i++) day.append(el('option', { value: i }, pad(i)));
+      day.value = keep;
+    }
+    if (day) { fit(); year.onchange = month.onchange = fit; }
+    return {
+      node: el('div', { className: 'date-grid' + (day ? '' : ' two') }, day, month, year),
+      get: function () { return year.value + '-' + pad(month.value) + (day ? '-' + pad(day.value) : ''); }
+    };
+  }
+
   // ---------- Modal biểu mẫu ----------
   function closeModal() { $('modal').classList.add('hidden'); $('modal').textContent = ''; }
-  function form(title, fields, onSave, onDelete, deleteText, confirmText) {
-    var inputs = {}, requestId = '', lastBody = '';
-    var body = fields.map(function (f) {
+  // Dựng các ô nhập; trả về phần tử và hàm lấy giá trị
+  function buildFields(fields) {
+    var getters = {};
+    var nodes = fields.map(function (f) {
       var input;
+      if (f.type === 'date' || f.type === 'month') {
+        var dt = dateInput(f.value || today(), f.type === 'date');
+        getters[f.key] = dt.get;
+        return el('div', { className: 'field' }, el('span', {}, f.label + (f.type === 'date' ? ' (ngày / tháng / năm)' : '')), dt.node);
+      }
       if (f.type === 'select') {
         input = el('select', {}, f.options.map(function (o) { return el('option', { value: o[0] }, o[1]); }));
         input.value = f.value || f.options[0][0];
       } else if (f.type === 'checkbox') {
         input = el('input', { type: 'checkbox', checked: !!f.value });
-        inputs[f.key] = { input: input, f: f };
+        getters[f.key] = function () { return input.checked; };
         return el('label', { className: 'inline-check' }, input, f.label);
       } else if (f.type === 'money') {
         input = el('input', { type: 'text', inputMode: 'numeric', placeholder: 'Ví dụ: 1.000.000', value: F.dots(f.value) });
@@ -100,30 +227,41 @@
       } else {
         input = el('input', { type: f.type || 'text', value: f.value || '' });
       }
-      inputs[f.key] = { input: input, f: f };
+      getters[f.key] = f.type === 'money' ? function () { return F.parse(input.value); } : function () { return input.value; };
       return el('label', { className: 'field' }, el('span', {}, f.label), input);
     });
-    function values() {
+    return { nodes: nodes, values: function () {
       var out = {};
-      Object.keys(inputs).forEach(function (k) {
-        var i = inputs[k];
-        out[k] = i.f.type === 'checkbox' ? i.input.checked : i.f.type === 'money' ? F.parse(i.input.value) : i.input.value;
-      });
+      Object.keys(getters).forEach(function (k) { out[k] = getters[k](); });
       return out;
-    }
-    var node = el('form', { className: 'modal', onsubmit: async function (ev) {
+    } };
+  }
+  // Chặn bấm Lưu 2 lần; gửi lại đúng nội dung cũ thì giữ nguyên request_id
+  function submitter(built, onSave) {
+    var requestId = '', lastBody = '', saving = false;
+    return async function (ev) {
       ev.preventDefault();
-      var v = values(), key = JSON.stringify(v);
+      if (saving) return;
+      var v = built.values(), key = JSON.stringify(v);
       if (key !== lastBody) { lastBody = key; requestId = Api.newRequestId(); }
-      if (await onSave(v, requestId)) closeModal();
-    } }, el('h3', {}, title), body,
-      el('div', { className: 'btn-row' }, btn('Hủy', closeModal), el('button', { type: 'submit', className: 'btn-primary' }, 'Lưu')),
-      onDelete ? el('div', { className: 'btn-row', style: 'margin-top:10px' }, btn(deleteText || 'Xóa', async function () {
-        if (ask(confirmText || (deleteText || 'Xóa') + '? Không hoàn tác được.') && await onDelete()) closeModal();
-      }, 'btn-danger')) : null);
+      saving = true;
+      var done = await onSave(v, requestId);
+      saving = false;
+      if (done) closeModal();
+    };
+  }
+  function openModal(node) {
     $('modal').textContent = '';
     $('modal').append(node);
     $('modal').classList.remove('hidden');
+  }
+  function form(title, fields, onSave, onDelete, deleteText, confirmText) {
+    var built = buildFields(fields);
+    openModal(el('form', { className: 'modal', onsubmit: submitter(built, onSave) }, el('h3', {}, title), built.nodes,
+      el('div', { className: 'btn-row' }, btn('Hủy', closeModal), el('button', { type: 'submit', className: 'btn-primary' }, 'Lưu')),
+      onDelete ? el('div', { className: 'btn-row', style: 'margin-top:10px' }, btn(deleteText || 'Xóa', async function () {
+        if (ask(confirmText || (deleteText || 'Xóa') + '? Không hoàn tác được.') && await onDelete()) closeModal();
+      }, 'btn-danger')) : null));
   }
 
   function today() {
@@ -141,7 +279,7 @@
 
   function newMonthForm() {
     form('Thêm tháng mới', [
-      { key: 'month', label: 'Tháng', type: 'month', value: nextMonthId() },
+      { key: 'month', label: 'Tháng / năm', type: 'month', value: nextMonthId() },
       { key: 'new_income', label: 'Nguồn tiền mới (₫)', type: 'money' },
       { key: 'note', label: 'Ghi chú' }
     ], function (v, rid) { return send('month_create', v, rid); });
@@ -165,7 +303,7 @@
     var list = data.expenses.map(function (e) {
       var box = el('input', { type: 'checkbox', checked: e.is_paid, disabled: locked, 'aria-label': 'Đã trả: ' + e.name, onchange: function () {
         if (box.checked && e.amount === null) { box.checked = false; return expenseForm(e); }
-        send('expense_set_paid', { id: e.id, month: data.month_id, version: e.version, is_paid: box.checked });
+        tick(e, box.checked);
       } });
       var money = e.amount === null ? btn('Chưa nhập', guard(function () { expenseForm(e); }), 'missing') : F.vnd(e.amount);
       var action;
@@ -179,10 +317,10 @@
       return row({ cls: e.is_paid ? 'paid' : '', lead: el('label', { className: 'check' }, box), name: e.name, meta: e.meta || TYPES[e.type], money: money, action: action });
     });
     var total = kpi('Tổng nguồn tiền', m.total_income);
-    total.classList.add('big');
-    total.append(el('small', {}, 'Dư tháng trước: ' + F.vnd(m.prev_balance)), el('small', {}, 'Nguồn tiền tháng mới: ' + F.vnd(m.new_income)));
+    total.append(el('small', {}, 'Dư tháng trước: ' + F.vnd(m.prev_balance)), el('small', {}, 'Tiền mới: ' + F.vnd(m.new_income)));
     return [
-      card(null, el('div', { className: 'kpis' }, total, kpi('Đã trả', m.paid), kpi('Số dư hiện tại', m.current_balance)),
+      card(null, el('div', { className: 'hero' + (m.current_balance < 0 ? ' negative' : '') }, el('span', {}, 'Số dư hiện tại'), el('b', {}, F.vnd(m.current_balance))),
+        el('div', { className: 'kpis' }, total, kpi('Đã trả', m.paid)),
         m.missing_count ? el('p', { className: 'sub', style: 'margin-top:10px' }, m.missing_count + ' khoản chưa nhập số tiền nên chưa được tính.') : null),
       el('div', { className: 'btn-row' }, btn('+ Khoản chi', guard(function () { expenseForm(); }), 'btn-primary editable'),
         btn('Lấy khoản mẫu', guard(function () { send('expense_sync_templates', { month: data.month_id }); }), 'editable')),
@@ -235,7 +373,7 @@
     var options = data.cards.filter(function (c) { return c.is_active || (t && t.card_id === c.id); }).map(function (c) { return [c.id, c.name]; });
     if (!options.length) return toast('Hãy thêm thẻ trước.', true);
     form(t ? 'Sửa giao dịch thẻ' : 'Quẹt thẻ', [
-      { key: 'date', label: 'Ngày', type: 'date', value: t ? t.date : today() },
+      { key: 'date', label: 'Ngày giao dịch', type: 'date', value: t ? t.date : today() },
       { key: 'card_id', label: 'Thẻ', type: 'select', value: t && t.card_id, options: options },
       { key: 'description', label: 'Nội dung', value: t && t.description },
       { key: 'amount', label: 'Số tiền (₫)', type: 'money', value: t && t.amount }
@@ -255,7 +393,7 @@
       card(null, el('div', { className: 'kpis' }, kpi('Tổng chi thẻ tháng ' + F.month(data.month_id), total))),
       el('div', { className: 'btn-row' }, btn('+ Giao dịch', guard(function () { cardTxForm(); }), 'btn-primary editable'), btn('+ Thẻ mới', function () { cardForm(); })),
       cardList,
-      card('Nhật ký quẹt thẻ', searchable('Tìm theo tên thẻ', cardQuery, function (q) { cardQuery = q; }, function (q) {
+      card('Nhật ký quẹt thẻ tháng ' + F.month(data.month_id), searchable('Tìm theo tên thẻ', cardQuery, function (q) { cardQuery = q; }, function (q) {
         var found = data.card_tx.filter(function (t) { return plain(names[t.card_id]).indexOf(q) !== -1; });
         if (!found.length) return note(q ? 'Không có giao dịch khớp.' : 'Tháng này chưa có giao dịch.');
         var sum = found.reduce(function (s, t) { return s + t.amount; }, 0);
@@ -285,19 +423,43 @@
       { key: 'date', label: 'Ngày nạp', type: 'date', value: today() }
     ], function (v, rid) { return send('item_add', Object.assign(v, { cat_id: c.id }), rid); });
   }
-  function itemForm(i) {
-    form('Sửa tên đầu tư', [
-      { key: 'name', label: 'Tên', value: i.name },
-      { key: 'cat_id', label: 'Danh mục', type: 'select', value: i.cat_id, options: catOptions() }
-    ], function (v, rid) { return send('item_update', Object.assign(v, { id: i.id, version: i.version }), rid); },
-      function () { return send('item_delete', { id: i.id, version: i.version, confirm: i.id }); }, 'Xóa (nhập nhầm)',
-      'XÓA "' + i.name + '"?\nXóa cả ' + i.deposit_count + ' lần nạp, tiền được trả lại nguồn ở các tháng đó. Không hoàn tác được.');
-  }
   function settle(i) {
     if (ask('TẤT TOÁN "' + i.name + '"?\nXóa sạch dữ liệu đầu tư của tên này (lũy kế ' + F.vnd(i.total) + ').\n' +
-      'Chi tiêu các tháng được giữ thành dòng "Đã tất toán" để số dư không đổi. Tiền nhận về (nếu có) hãy cộng vào Nguồn tiền mới.\nKhông hoàn tác được.')) {
-      send('item_settle', { id: i.id, version: i.version, confirm: i.id });
+      'App KHÔNG tự cộng số tiền này vào Nguồn tiền; số dư giữ nguyên, Chi tiêu giữ dòng "Đã tất toán".\nKhông hoàn tác được.')) {
+      send('item_settle', { id: i.id, version: i.version, confirm: i.id }).then(function (ok) { if (ok) closeModal(); });
     }
+  }
+  function removeItem(i) {
+    if (ask('XÓA "' + i.name + '" (chỉ dùng khi nhập nhầm)?\nXóa cả ' + i.deposit_count + ' lần nạp và các khoản chi tương ứng, ' +
+      'nên số dư những tháng đó sẽ TĂNG lại. Không hoàn tác được.')) {
+      send('item_delete', { id: i.id, version: i.version, confirm: i.id }).then(function (ok) { if (ok) closeModal(); });
+    }
+  }
+  // Pop-up thao tác của 1 tên đầu tư
+  function itemMenu(i) {
+    var panel = el('div', {});
+    function open(fields, onSave) {
+      var built = buildFields(fields);
+      panel.textContent = '';
+      panel.append(el('form', { onsubmit: submitter(built, onSave) }, built.nodes,
+        el('div', { className: 'btn-row' }, el('button', { type: 'submit', className: 'btn-primary' }, 'Lưu'))));
+    }
+    var close = btn('×', closeModal, 'icon-btn');
+    close.setAttribute('aria-label', 'Đóng');
+    openModal(el('div', { className: 'modal' },
+      el('div', { className: 'modal-head' }, el('h3', {}, i.name), close),
+      note('Lũy kế ' + F.vnd(i.total) + ' · nạp tháng này ' + F.vnd(i.month_added)),
+      el('div', { className: 'btn-row', style: 'margin:12px 0' },
+        btn('Nạp tiền', function () {
+          open([{ key: 'amount', label: 'Số tiền (₫)', type: 'money' }, { key: 'date', label: 'Ngày nạp', type: 'date', value: today() }, { key: 'description', label: 'Nội dung' }],
+            function (v, rid) { return send('dep_add', Object.assign(v, { item_id: i.id }), rid); });
+        }, 'btn-primary'),
+        btn('Sửa tên', function () {
+          open([{ key: 'name', label: 'Tên', value: i.name }, { key: 'cat_id', label: 'Danh mục', type: 'select', value: i.cat_id, options: catOptions() }],
+            function (v, rid) { return send('item_update', Object.assign(v, { id: i.id, version: i.version }), rid); });
+        })),
+      el('div', { className: 'btn-row', style: 'margin-bottom:12px' }, btn('Tất toán', function () { settle(i); }, 'btn-danger'), btn('Xóa', function () { removeItem(i); }, 'btn-danger')),
+      panel));
   }
   function depositForm(d, itemId) {
     var options = allItems().map(function (x) { return [x.item.id, x.cat.name + ' › ' + x.item.name]; });
@@ -322,19 +484,18 @@
       return card(null,
         row({ name: el('b', {}, c.name), meta: 'Lũy kế ' + F.vnd(c.total), action: editBtn(function () { categoryForm(c); }) }),
         c.items.map(function (i) {
-          return el('div', { className: 'row', style: 'flex-wrap:wrap' },
-            el('div', { className: 'main' }, el('div', { className: 'name' }, i.name), el('div', { className: 'meta' }, 'Nạp tháng này: ' + F.vnd(i.month_added))),
-            el('div', { className: 'money' }, el('b', {}, F.vnd(i.total))),
-            el('div', { className: 'btn-row', style: 'width:100%' },
-              btn('Nạp tiền', function () { depositForm(null, i.id); }), btn('Sửa', function () { itemForm(i); }),
-              btn('Tất toán', function () { settle(i); }, 'btn-danger')));
+          return btn([el('span', { className: 'main' }, i.name, el('span', { className: 'meta' }, 'Nạp tháng này: ' + F.vnd(i.month_added))),
+            el('b', {}, F.vnd(i.total)), el('span', { className: 'chev' }, '›')], function () { itemMenu(i); }, 'tap');
         }),
         el('div', { className: 'btn-row', style: 'margin-top:8px' }, btn('+ Tạo tên con danh mục', function () { newItemForm(c); })));
     });
     return head.concat(cats.length ? cats : [card(null, note('Chưa có danh mục. Bấm "Tạo danh mục" để bắt đầu.'))],
-      card('Nhật ký đầu tư', searchable('Tìm theo tên, danh mục, nội dung', invQuery, function (q) { invQuery = q; }, function (q) {
-        var found = inv.deposits.filter(function (d) { return plain(names[d.item_id].item + ' ' + names[d.item_id].cat + ' ' + d.description).indexOf(q) !== -1; });
-        if (!found.length) return note(q ? 'Không có lần nạp khớp.' : 'Chưa có lần nạp nào.');
+      card('Nhật ký đầu tư' + (label ? ' tháng ' + label : ''), searchable('Tìm theo tên, danh mục, nội dung', invQuery, function (q) { invQuery = q; }, function (q) {
+        var found = inv.deposits.filter(function (d) {
+          return (!data.month_id || d.date.slice(0, 7) === data.month_id) &&
+            plain(names[d.item_id].item + ' ' + names[d.item_id].cat + ' ' + d.description).indexOf(q) !== -1;
+        });
+        if (!found.length) return note(q ? 'Không có lần nạp khớp trong tháng này.' : 'Tháng này chưa có lần nạp.');
         var sum = found.reduce(function (s, d) { return s + d.amount; }, 0);
         return [note(found.length + ' lần nạp · ' + F.vnd(sum))].concat(found.map(function (d) {
           return row({ name: names[d.item_id].item, meta: F.date(d.date) + ' · ' + names[d.item_id].cat + (d.description ? ' · ' + d.description : ''), money: F.vnd(d.amount),
@@ -346,48 +507,8 @@
       })));
   }
 
-  // ---------- Summary ----------
-  function compareTable(first, rows) {
-    var s = data.summary;
-    function v(x) { return (x < 0 ? '-' : '') + F.dots(Math.abs(x)); }
-    return el('div', { className: 'table-wrap' }, el('table', {},
-      el('tr', {}, [first, F.month(s.month), F.month(s.previous_month), 'Chênh lệch / %'].map(function (h) { return el('th', {}, h); })),
-      rows.map(function (r) {
-        return el('tr', {}, el('td', {}, r.label), el('td', {}, v(r.current)), el('td', {}, v(r.previous)),
-          el('td', {}, (r.diff > 0 ? '+' : '') + v(r.diff), el('br'), F.pct(r.pct)));
-      })));
-  }
-  function segment(options, value, onPick) {
-    return el('div', { className: 'seg' }, options.map(function (o) {
-      return btn(o[1], function () { onPick(o[0]); render(); }, value === o[0] ? 'on' : '');
-    }));
-  }
-  function trend(state, rows) {
-    var ids = data.summary.month_ids.slice(-state.range);
-    return [
-      segment([[1, '1 tháng'], [3, '3 tháng'], [6, '6 tháng']], state.range, function (v) { state.range = v; }),
-      segment([['bar', 'Cột'], ['line', 'Đường']], state.kind, function (v) { state.kind = v; }),
-      window.Charts.series(ids.map(function (id) { return id.slice(5) + '/' + id.slice(2, 4); }),
-        rows.map(function (r) { return { label: r.label, values: r.values.slice(-state.range) }; }), state.kind)
-    ];
-  }
-  function viewSummary() {
-    var s = data.summary, state = charts.inv;
-    if (state.item && !s.items.some(function (i) { return i.id === state.item; })) state.item = '';
-    var picker = el('select', { 'aria-label': 'Chọn tên đầu tư', style: 'margin:10px 0', onchange: function () { state.item = picker.value; render(); } },
-      el('option', { value: '' }, 'Tất cả tên đầu tư'), s.items.map(function (i) { return el('option', { value: i.id }, i.category + ' › ' + i.label); }));
-    picker.value = state.item;
-    var shown = s.items.filter(function (i) { return !state.item || i.id === state.item; });
-    return [
-      s.previous_exists ? null : el('div', { className: 'banner' }, 'Chưa tạo tháng ' + F.month(s.previous_month) + ', nguồn tiền kỳ trước tính là 0.'),
-      card('Tổng quan (₫)', compareTable('Chỉ số', s.overview)),
-      card('Chi tiêu: so với tháng liền kề (₫)', compareTable('Loại', s.types)),
-      card('Chi tiêu: biểu đồ', trend(charts.spend, s.types)),
-      card('Tỷ trọng chi tiêu tháng ' + F.month(s.month), window.Charts.pie(s.types)),
-      card('Đầu tư: tiền nạp so với tháng liền kề (₫)', s.items.length ? compareTable('Tên', s.items) : note('Chưa có tên đầu tư nào.')),
-      s.items.length ? card('Đầu tư: biểu đồ tiền nạp', picker, trend(state, shown)) : null
-    ];
-  }
+  // ---------- Summary (xem report.js) ----------
+  function viewSummary() { return [window.Report.render(data, render)]; }
 
   // ---------- Thêm: Nguồn tiền / Khoản mẫu / Cài đặt ----------
   function templateForm(t) {
@@ -441,7 +562,9 @@
     select.value = data.month_id;
     select.classList.toggle('hidden', !data.months.length);
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === tab); });
+    $('app-screen').classList.toggle('wide', tab === 'summary');
     var view = $('view');
+    var focused = view.contains(document.activeElement) && document.activeElement.type === 'search' ? document.activeElement.getAttribute('aria-label') : '';
     view.textContent = '';
     var lockedView = isLocked() && ['expenses', 'cards'].indexOf(tab) !== -1;
     view.className = 'stack' + (lockedView ? ' locked' : '');
@@ -452,13 +575,15 @@
     }
     if (lockedView) view.append(el('div', { className: 'banner' }, 'Tháng ' + F.month(data.month_id) + ' đã khóa — chỉ xem.'));
     view.append.apply(view, VIEWS[tab]().filter(Boolean));
+    var again = focused && view.querySelector('input[aria-label="' + focused + '"]');
+    if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
   }
   function go(name) { tab = name; render(); window.scrollTo(0, 0); }
 
   // ---------- Đăng nhập & PIN ----------
   function screen(auth) { $('auth-screen').classList.toggle('hidden', !auth); $('app-screen').classList.toggle('hidden', auth); }
   function showLogin(msg) {
-    unlocked = false; data = null; closeModal(); screen(true);
+    unlocked = false; data = null; pending = {}; inflight = {}; stateCache = {}; wanted = ''; clearTimeout(tickTimer); syncStatus(); closeModal(); screen(true);
     $('pin-box').classList.add('hidden'); $('google-btn').classList.remove('hidden');
     $('auth-status').textContent = msg || 'Vui lòng đăng nhập Google.';
   }
@@ -479,12 +604,15 @@
     unlocked = true; screen(false);
     $('view').textContent = '';
     $('view').append(note('Đang tải dữ liệu...'));
-    if (!await send('state_get', { month: today_() }) && unlocked) {
+    if (!data) wanted = '';
+    if (!await send('state_get', { month: wanted || today_() }) && unlocked) {
       $('view').textContent = '';
       $('view').append(card('Không tải được dữ liệu', el('div', { className: 'btn-row' }, btn('Thử lại', unlockApp, 'btn-primary'), btn('Đăng xuất', logout))));
     }
   }
   async function logout() {
+    flushTicks();
+    await queue;
     await Api.call('auth_logout', {});
     Api.setToken(''); localStorage.removeItem(PIN_KEY); localStorage.removeItem(PIN_FAIL_KEY);
     showLogin('Đã đăng xuất.');
@@ -509,7 +637,13 @@
   });
   $('btn-pin-reset').addEventListener('click', logout);
   $('btn-new-month').addEventListener('click', function () { if (data) newMonthForm(); });
-  $('month-select').addEventListener('change', function () { send('state_get', { month: this.value }); });
+  $('month-select').addEventListener('change', function () { switchMonth(this.value); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) flushTicks(); });
+  // Xoay ngang / phóng cửa sổ thì vẽ lại báo cáo cho đúng khổ
+  window.matchMedia('(min-width: 760px)').addEventListener('change', function () { if (unlocked && data && tab === 'summary') render(); });
+  window.addEventListener('beforeunload', function (ev) {
+    if (Object.keys(pending).length || Object.keys(inflight).length) { flushTicks(); ev.preventDefault(); ev.returnValue = ''; }
+  });
   document.querySelectorAll('.nav button').forEach(function (b) { b.addEventListener('click', function () { if (b.dataset.tab === 'more') moreSub = ''; go(b.dataset.tab); }); });
 
   function initGoogle(retries) {

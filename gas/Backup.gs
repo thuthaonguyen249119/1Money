@@ -1,27 +1,14 @@
-function handleBackupCreate_(requestId) {
-  var sheetId = (PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || '').trim();
-  if (!sheetId) {
-    return { ok: false, error: { code: 'MISSING_SPREADSHEET_ID', message: 'Chưa cấu hình SPREADSHEET_ID.' } };
-  }
+var BACKUP_FOLDER = '1Money_Backups';
 
-  var tz = Session.getScriptTimeZone();
-  var stamp = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd_HHmm');
-  var backupName = '1Money_DB_Backup_' + stamp;
+function backupSpreadsheet_(prefix) {
+  var id = getSpreadsheet_().getId();
+  var name = prefix + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd_HHmmss');
+  var folders = DriveApp.getFoldersByName(BACKUP_FOLDER);
+  var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(BACKUP_FOLDER);
+  DriveApp.getFileById(id).makeCopy(name, folder);
+  return name;
+}
 
-  var folders = DriveApp.getFoldersByName('1Money_Backups');
-  var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('1Money_Backups');
-
-  var sourceFile = DriveApp.getFileById(sheetId);
-  var copy = sourceFile.makeCopy(backupName, folder);
-
-  logAudit_('backup_create', 'backup', copy.getId(), requestId, { file_name: backupName });
-
-  return {
-    ok: true,
-    data: {
-      file_name: backupName,
-      folder_name: '1Money_Backups',
-      created_at: new Date().toISOString()
-    }
-  };
+function handleBackupCreate_() {
+  return ok_({ file_name: backupSpreadsheet_('1Money_DB_Backup_'), folder_name: BACKUP_FOLDER });
 }

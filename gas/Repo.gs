@@ -1,181 +1,96 @@
+// Đọc/ghi Google Sheets theo vùng. Kiểu cột: s = chuỗi, n = số (rỗng = null), b = boolean
 var SCHEMA = {
-  templates: ['id', 'name', 'sort_order', 'is_active', 'linked_card_id', 'created_at', 'updated_at', 'version'],
-  months: ['id', 'year_month', 'note', 'created_at', 'updated_at', 'version'],
-  month_items: ['id', 'month_id', 'template_id', 'name', 'amount', 'is_paid', 'note', 'sort_order', 'card_id', 'created_at', 'updated_at', 'version'],
-  // is_carry_over: dòng "Số dư tháng trước" tự tạo khi tạo tháng mới (thêm cột cuối, tương thích dữ liệu cũ)
-  month_incomes: ['id', 'month_id', 'name', 'amount', 'sort_order', 'created_at', 'updated_at', 'version', 'is_carry_over'],
-  cards: ['id', 'name', 'statement_day', 'due_day', 'note', 'is_active', 'created_at', 'updated_at', 'version'],
-  card_periods: ['id', 'month_id', 'card_id', 'month_item_id', 'mode', 'manual_total', 'created_at', 'updated_at', 'version'],
-  card_transactions: ['id', 'period_id', 'amount', 'description', 'tx_date', 'note', 'created_at', 'updated_at', 'version'],
-  audit_logs: ['id', 'timestamp', 'action', 'entity_type', 'entity_id', 'request_id', 'summary_json'],
-  // Đầu tư. kind: 'fund' (quỹ, nhập giá trị đầu tháng) | 'savings' (sổ tiết kiệm, cộng dồn từ khoản chi cùng tên)
-  // status: 'active' | 'closed' (đã ngừng theo dõi / tất toán)
-  investments: ['id', 'kind', 'name', 'template_id', 'opening_balance', 'status', 'note', 'sort_order', 'closed_at', 'created_at', 'updated_at', 'version'],
-  // Giá trị đầu tháng của quỹ — xóa theo tháng khi xóa tháng
-  fund_values: ['id', 'investment_id', 'month_id', 'value', 'note', 'created_at', 'updated_at', 'version'],
-  // Số tiền cộng vào sổ mỗi tháng — KHÔNG xóa khi xóa tháng (chỉ xóa khi xóa sổ)
-  savings_entries: ['id', 'investment_id', 'month_id', 'month_item_id', 'amount', 'created_at', 'updated_at', 'version']
+  months: { id: 's', status: 's', new_income: 'n', note: 's', ccq_value: 'n', card_paid: 'b', ccq_paid: 'b', version: 'n' },
+  templates: { id: 's', name: 's', is_selected: 'b', is_fixed: 'b', template_amount: 'n', sort_order: 'n', version: 'n' },
+  expenses: { id: 's', month: 's', template_id: 's', name: 's', type: 's', amount: 'n', is_paid: 'b', sort_order: 'n', version: 'n' },
+  cards: { id: 's', name: 's', note_limit: 's', is_active: 'b', version: 'n' },
+  card_tx: { id: 's', date: 's', card_id: 's', description: 's', amount: 'n', version: 'n' },
+  inv_cats: { id: 's', name: 's', version: 'n' },
+  inv_items: { id: 's', cat_id: 's', name: 's', version: 'n' },
+  inv_dep: { id: 's', item_id: 's', date: 's', description: 's', amount: 'n', version: 'n' },
+  // Trạng thái "đã trả" của các dòng liên kết (thẻ, đầu tư) theo từng tháng
+  links: { id: 's', month: 's', ref_id: 's', is_paid: 'b', version: 'n' }
 };
+// Cột ccq_value, card_paid, ccq_paid trong months không còn dùng; giữ lại để không lệch cột dữ liệu cũ
+var DB_VERSION = '3';
+
+// Bộ nhớ đệm trong 1 lần chạy: mỗi sheet chỉ đọc lại sau khi bị ghi
+var SS_ = null, CACHE_ = {};
+function resetCache_() { SS_ = null; CACHE_ = {}; }
 
 function getSpreadsheet_() {
-  var sheetId = (PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || '').trim();
-  if (!sheetId) {
-    throw new Error('MISSING_SPREADSHEET_ID');
-  }
-  return SpreadsheetApp.openById(sheetId);
+  if (SS_) return SS_;
+  var id = (PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || '').trim();
+  if (!id) throw new Error('MISSING_SPREADSHEET_ID');
+  SS_ = SpreadsheetApp.openById(id);
+  return SS_;
 }
 
-function setupDatabaseOnce() {
-  var ss = getSpreadsheet_();
-  var names = Object.keys(SCHEMA);
-  for (var i = 0; i < names.length; i++) {
-    var name = names[i];
-    var sheet = ss.getSheetByName(name);
-    if (!sheet) {
-      sheet = ss.insertSheet(name);
-    }
-    if (sheet.getLastRow() === 0) {
-      var headers = SCHEMA[name];
-      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-      sheet.setFrozenRows(1);
-    }
-  }
-  migrateHeaders_();
-
-  var existing = readTable_('templates');
-  if (existing.length === 0) {
-    var samples = ['Nhà', 'SOS', 'Thẻ HSBC', 'Thẻ VIB', 'Thẻ SC', 'TK riêng', 'TK chung', 'TK du lịch chung'];
-    var now = new Date().toISOString();
-    var rows = [];
-    for (var j = 0; j < samples.length; j++) {
-      rows.push({
-        id: Utilities.getUuid(),
-        name: samples[j],
-        sort_order: j + 1,
-        is_active: true,
-        linked_card_id: '',
-        created_at: now,
-        updated_at: now,
-        version: 1
-      });
-    }
-    appendRows_('templates', rows);
-  }
-  return 'Khởi tạo database thành công!';
+function assertDbReady_() {
+  if (PropertiesService.getScriptProperties().getProperty('DB_VERSION') !== DB_VERSION) throw new Error('DB_NOT_READY');
 }
 
-// Ghi lại dòng tiêu đề theo SCHEMA hiện tại (an toàn: chỉ bổ sung cột mới ở cuối, không đổi vị trí cột cũ)
-function migrateHeaders_() {
-  var ss = getSpreadsheet_();
-  var names = Object.keys(SCHEMA);
-  for (var i = 0; i < names.length; i++) {
-    var sheet = ss.getSheetByName(names[i]);
-    if (!sheet || sheet.getLastRow() === 0) continue;
-    var headers = SCHEMA[names[i]];
-    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-  }
+function readTable_(name) {
+  if (!CACHE_[name]) CACHE_[name] = readSheet_(name, SCHEMA[name]);
+  return CACHE_[name];
 }
 
-function readTable_(tableName) {
-  var ss = getSpreadsheet_();
-  var sheet = ss.getSheetByName(tableName);
-  if (!sheet || sheet.getLastRow() <= 1) return [];
-
-  var tz = Session.getScriptTimeZone();
-  var headers = SCHEMA[tableName];
-  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues();
-  var result = [];
-
-  for (var r = 0; r < values.length; r++) {
-    var rowObj = { _rowIndex: r + 2 };
-    for (var c = 0; c < headers.length; c++) {
-      var key = headers[c];
-      var cell = values[r][c];
-      if (key === 'amount' || key === 'manual_total' || key === 'value' || key === 'opening_balance') {
-        rowObj[key] = (cell === '' || cell === null || cell === undefined) ? null : Number(cell);
-      } else if (key === 'is_active' || key === 'is_paid' || key === 'is_carry_over') {
-        rowObj[key] = (cell === true || cell === 'TRUE' || cell === 'true');
-      } else if (key === 'sort_order' || key === 'version' || key === 'statement_day' || key === 'due_day') {
-        rowObj[key] = (cell === '' || cell === null) ? null : Number(cell);
-      } else if (cell instanceof Date) {
-        if (key === 'year_month' || key === 'month_id' || (tableName === 'months' && key === 'id')) {
-          rowObj[key] = Utilities.formatDate(cell, tz, 'yyyy-MM');
-        } else if (key === 'tx_date') {
-          rowObj[key] = Utilities.formatDate(cell, tz, 'yyyy-MM-dd');
-        } else {
-          rowObj[key] = cell.toISOString();
-        }
-      } else {
-        rowObj[key] = (cell === null || cell === undefined) ? '' : String(cell);
-      }
-    }
-    result.push(rowObj);
-  }
-  return result;
+function readSheet_(name, schema) {
+  var sheet = getSpreadsheet_().getSheetByName(name);
+  if (!sheet) throw new Error('DB_NOT_READY');
+  if (sheet.getLastRow() <= 1) return [];
+  var cols = Object.keys(schema);
+  return sheet.getRange(2, 1, sheet.getLastRow() - 1, cols.length).getValues().map(function (values, i) {
+    var row = { _row: i + 2 };
+    cols.forEach(function (key, c) {
+      var v = values[c], type = schema[key];
+      if (type === 'n') row[key] = (v === '' || v === null) ? null : Number(v);
+      else if (type === 'b') row[key] = v === true || v === 'TRUE';
+      else row[key] = v === null || v === undefined ? '' : String(v);
+    });
+    return row;
+  });
 }
 
-function toSheetRow_(tableName, obj) {
-  var headers = SCHEMA[tableName];
-  var row = [];
-  for (var c = 0; c < headers.length; c++) {
-    var key = headers[c];
-    var val = obj[key];
-    if (val === null || val === undefined || val === '') {
-      row.push('');
-    } else if (key === 'id' || key === 'year_month' || key === 'month_id' || key === 'tx_date') {
-      row.push("'" + String(val));
-    } else if (typeof val === 'string') {
-      row.push(safeSheetText_(val));
-    } else {
-      row.push(val);
-    }
-  }
-  return row;
+function loadDb_() {
+  var db = {};
+  Object.keys(SCHEMA).forEach(function (name) { db[name] = readTable_(name); });
+  return db;
 }
 
-function appendRows_(tableName, objs) {
-  if (!objs || objs.length === 0) return;
-  var ss = getSpreadsheet_();
-  var sheet = ss.getSheetByName(tableName);
-  var headers = SCHEMA[tableName];
-  var rows = objs.map(function (o) { return toSheetRow_(tableName, o); });
-  var startRow = sheet.getLastRow() + 1;
-  sheet.getRange(startRow, 1, rows.length, headers.length).setValues(rows);
+// Mọi chuỗi đều có dấu ' phía trước: Sheets không tự đổi thành ngày/số và không chạy công thức
+function toRow_(name, obj) {
+  return Object.keys(SCHEMA[name]).map(function (key) {
+    var v = obj[key];
+    if (v === null || v === undefined || v === '') return '';
+    return SCHEMA[name][key] === 's' ? "'" + String(v) : v;
+  });
 }
 
-function updateRowByIndex_(tableName, rowIndex, obj) {
-  var ss = getSpreadsheet_();
-  var sheet = ss.getSheetByName(tableName);
-  var headers = SCHEMA[tableName];
-  sheet.getRange(rowIndex, 1, 1, headers.length).setValues([toSheetRow_(tableName, obj)]);
+function insert_(name, objs) {
+  if (!objs.length) return;
+  var sheet = getSpreadsheet_().getSheetByName(name);
+  delete CACHE_[name];
+  var rows = objs.map(function (o) { return toRow_(name, o); });
+  sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
 }
 
-function deleteRowByIndex_(tableName, rowIndex) {
-  var ss = getSpreadsheet_();
-  var sheet = ss.getSheetByName(tableName);
-  sheet.deleteRow(rowIndex);
+function update_(name, obj) {
+  obj.version = (obj.version || 0) + 1;
+  write_(name, obj);
 }
 
-// Xóa mọi dòng thỏa điều kiện; xóa từ dưới lên để chỉ số dòng không bị lệch. Trả về số dòng đã xóa.
-function deleteRowsWhere_(tableName, predicate) {
-  var rows = readTable_(tableName).filter(predicate);
-  if (rows.length === 0) return 0;
-  var sheet = getSpreadsheet_().getSheetByName(tableName);
-  rows.sort(function (a, b) { return b._rowIndex - a._rowIndex; });
-  for (var i = 0; i < rows.length; i++) {
-    sheet.deleteRow(rows[i]._rowIndex);
-  }
-  return rows.length;
+// Ghi đè 1 dòng, không đổi version
+function write_(name, obj) {
+  delete CACHE_[name];
+  var row = toRow_(name, obj);
+  getSpreadsheet_().getSheetByName(name).getRange(obj._row, 1, 1, row.length).setValues([row]);
 }
 
-function logAudit_(action, entityType, entityId, requestId, summaryObj) {
-  appendRows_('audit_logs', [{
-    id: Utilities.getUuid(),
-    timestamp: new Date().toISOString(),
-    action: action,
-    entity_type: entityType,
-    entity_id: entityId,
-    request_id: requestId || '',
-    summary_json: JSON.stringify(summaryObj || {})
-  }]);
+// Xóa từ dưới lên để chỉ số dòng không bị lệch
+function remove_(name, objs) {
+  if (!objs.length) return;
+  delete CACHE_[name];
+  var sheet = getSpreadsheet_().getSheetByName(name);
+  objs.slice().sort(function (a, b) { return b._row - a._row; }).forEach(function (o) { sheet.deleteRow(o._row); });
 }

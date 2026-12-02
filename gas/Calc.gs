@@ -1,138 +1,134 @@
-function calculateMonthSummary_(incomes, items) {
-  var hasAnyIncomeValue = false;
-  var totalIncome = 0;
+// Toàn bộ công thức nghiệp vụ. Hàm thuần: luôn tính lại từ dữ liệu gốc, không cộng dồn.
+function sum_(rows, key) {
+  return rows.reduce(function (t, r) { return t + (r[key || 'amount'] || 0); }, 0);
+}
+function inMonth_(rows, monthId) { return rows.filter(function (r) { return r.date.slice(0, 7) === monthId; }); }
+function prevMonthId_(id) {
+  var y = +id.slice(0, 4), m = +id.slice(5) - 1;
+  if (m === 0) { m = 12; y -= 1; }
+  return y + '-' + ('0' + m).slice(-2);
+}
+function cardTotal_(db, monthId, cardId) {
+  return sum_(inMonth_(db.card_tx, monthId).filter(function (t) { return t.card_id === cardId; }));
+}
+function itemTotal_(db, monthId, itemId) {
+  return sum_(inMonth_(db.inv_dep, monthId).filter(function (d) { return d.item_id === itemId; }));
+}
+function linkOf_(db, monthId, refId) {
+  return db.links.filter(function (l) { return l.month === monthId && l.ref_id === refId; })[0];
+}
+// Mặc định: thẻ chưa trả; tiền nạp đầu tư coi như đã dùng từ nguồn tiền
+function linkedRow_(db, monthId, refId, name, meta, type, amount) {
+  var link = linkOf_(db, monthId, refId);
+  return { id: refId, name: name, meta: meta, type: type, amount: amount, linked: true,
+    is_paid: link ? link.is_paid : type === 'invest', version: link ? link.version : 0 };
+}
 
-  for (var i = 0; i < incomes.length; i++) {
-    if (incomes[i].amount !== null) {
-      hasAnyIncomeValue = true;
-      totalIncome += incomes[i].amount;
-    }
-  }
+function monthExpenses_(db, month) {
+  var rows = db.expenses.filter(function (e) { return e.month === month.id; })
+    .sort(function (a, b) { return a.sort_order - b.sort_order; })
+    .map(function (e) {
+      return { id: e.id, name: e.name, type: e.type, amount: e.amount, is_paid: e.is_paid, version: e.version, linked: false };
+    });
+  db.cards.forEach(function (c) {
+    var total = cardTotal_(db, month.id, c.id);
+    if (total > 0) rows.push(linkedRow_(db, month.id, 'card:' + c.id, c.name, 'Thẻ tín dụng', 'card', total));
+  });
+  db.inv_items.forEach(function (i) {
+    var total = itemTotal_(db, month.id, i.id);
+    var cat = db.inv_cats.filter(function (c) { return c.id === i.cat_id; })[0];
+    if (total > 0) rows.push(linkedRow_(db, month.id, 'inv:' + i.id, i.name, 'Đầu tư · ' + (cat ? cat.name : ''), 'invest', total));
+  });
+  return rows;
+}
 
-  var effectiveIncome = hasAnyIncomeValue ? totalIncome : null;
-  var paidTotal = 0;
-  var unpaidTotal = 0;
-  var missingAmountCount = 0;
-  var paidMissingAmountCount = 0;
+// Tính tuần tự mọi tháng để chuyển số dư: Dư tháng trước = Tổng nguồn(t-1) - Đã trả(t-1)
+function computeMonths_(db) {
+  var carry = 0;
+  return db.months.slice().sort(function (a, b) { return a.id < b.id ? -1 : 1; }).map(function (m) {
+    var items = monthExpenses_(db, m);
+    var paid = sum_(items.filter(function (i) { return i.is_paid; }));
+    var unpaid = sum_(items.filter(function (i) { return !i.is_paid; }));
+    var total = carry + (m.new_income || 0);
+    var out = {
+      id: m.id, status: m.status, note: m.note, version: m.version, new_income: m.new_income || 0,
+      prev_balance: carry, total_income: total, paid: paid, unpaid: unpaid,
+      current_balance: total - paid, projected_balance: total - paid - unpaid,
+      expense_count: db.expenses.filter(function (e) { return e.month === m.id; }).length,
+      card_tx_count: inMonth_(db.card_tx, m.id).length,
+      missing_count: items.filter(function (i) { return i.amount === null; }).length
+    };
+    carry = total - paid;
+    return out;
+  });
+}
 
-  for (var j = 0; j < items.length; j++) {
-    var item = items[j];
-    if (item.amount === null) {
-      missingAmountCount++;
-      if (item.is_paid) {
-        paidMissingAmountCount++;
-      }
-    } else {
-      if (item.is_paid) {
-        paidTotal += item.amount;
-      } else {
-        unpaidTotal += item.amount;
-      }
-    }
-  }
-
-  var currentBalance = effectiveIncome === null ? null : (effectiveIncome - paidTotal);
-  var projectedRemaining = currentBalance === null ? null : (currentBalance - unpaidTotal);
-
+// Đầu tư: lũy kế tính đến hết tháng đang xem
+function investmentState_(db, current) {
+  function upTo(d) { return !current || d.date.slice(0, 7) <= current; }
+  var categories = db.inv_cats.map(function (c) {
+    var items = db.inv_items.filter(function (i) { return i.cat_id === c.id; }).map(function (i) {
+      var deps = db.inv_dep.filter(function (d) { return d.item_id === i.id; });
+      var out = strip_(i);
+      out.total = sum_(deps.filter(upTo));
+      out.month_added = sum_(inMonth_(deps, current));
+      out.deposit_count = deps.length;
+      return out;
+    });
+    var cat = strip_(c);
+    cat.items = items;
+    cat.total = sum_(items, 'total');
+    cat.month_added = sum_(items, 'month_added');
+    return cat;
+  });
   return {
-    total_income: effectiveIncome,
-    paid_total: paidTotal,
-    current_balance: currentBalance,
-    unpaid_total: unpaidTotal,
-    projected_remaining: projectedRemaining,
-    missing_amount_count: missingAmountCount,
-    paid_missing_amount_count: paidMissingAmountCount,
-    no_income_warning: effectiveIncome === null,
-    is_negative_balance: currentBalance !== null && currentBalance < 0,
-    is_negative_projected: projectedRemaining !== null && projectedRemaining < 0
+    categories: categories, total: sum_(categories, 'total'), month_added: sum_(categories, 'month_added'),
+    deposits: db.inv_dep.slice().sort(newest_).map(strip_)
   };
 }
 
-// Số dư chuyển sang tháng sau = Tổng nguồn tiền − Đã trả (có thể âm).
-// Trả về null khi tháng trước chưa có nguồn tiền nào được nhập số và chưa trả khoản nào (không tạo dòng chuyển).
-function computeCarryOver_(incomes, items) {
-  var s = calculateMonthSummary_(incomes, items);
-  if (s.total_income === null && s.paid_total === 0) return null;
-  return (s.total_income || 0) - s.paid_total;
-}
-
-
-// ===== TỔNG KẾT =====
-
-// Cộng/trừ tháng cho chuỗi 'YYYY-MM'
-function shiftMonth_(ym, delta) {
-  var y = Number(ym.slice(0, 4));
-  var m = Number(ym.slice(5, 7)) - 1 + delta;
-  y += Math.floor(m / 12);
-  m = ((m % 12) + 12) % 12;
-  return y + '-' + (m + 1 < 10 ? '0' : '') + (m + 1);
-}
-
-// So sánh chi tiêu 2 tháng: CHỈ tính khoản đã tick và có số tiền.
-// Ghép theo khoản mẫu (template_id), không có thì theo tên. Sắp theo số tháng này giảm dần.
-function computeExpenseComparison_(thisItems, prevItems) {
-  function keyOf(it) {
-    return it.template_id ? 'tpl:' + it.template_id : 'name:' + String(it.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  }
-  var rows = {};
-  var order = [];
-  function add(items, field) {
-    items.forEach(function (it) {
-      if (!it.is_paid || it.amount === null || it.amount === undefined) return;
-      var k = keyOf(it);
-      if (!rows[k]) { rows[k] = { name: it.name, this_amount: 0, prev_amount: 0, in_this: false, in_prev: false }; order.push(k); }
-      rows[k][field] += it.amount;
-      if (field === 'this_amount') { rows[k].in_this = true; rows[k].name = it.name; } else { rows[k].in_prev = true; }
+// Dữ liệu cho báo cáo: khoản chi (không gồm đầu tư) của 24 tháng đến tháng đang xem.
+// Việc lọc kỳ và loại làm ở giao diện nên đổi bộ lọc không phải gọi server.
+function summaryOf_(db, monthId) {
+  var first = monthId;
+  for (var n = 1; n < 24; n++) first = prevMonthId_(first);
+  var spend = [];
+  db.months.forEach(function (m) {
+    if (m.id < first || m.id > monthId) return;
+    monthExpenses_(db, m).forEach(function (r) {
+      if (r.type !== 'invest' && r.amount) spend.push({ month: m.id, type: r.type, name: r.name, amount: r.amount, is_paid: r.is_paid });
     });
-  }
-  add(thisItems, 'this_amount');
-  add(prevItems, 'prev_amount');
-  var list = order.map(function (k) {
-    var r = rows[k];
-    return { name: r.name, this_amount: r.this_amount, prev_amount: r.in_prev ? r.prev_amount : null, diff: r.this_amount - r.prev_amount };
   });
-  list.sort(function (a, b) { return (b.this_amount - a.this_amount) || ((b.prev_amount || 0) - (a.prev_amount || 0)); });
-  var totalThis = 0, totalPrev = 0;
-  list.forEach(function (r) { totalThis += r.this_amount; totalPrev += r.prev_amount || 0; });
-  return { rows: list, total_this: totalThis, total_prev: totalPrev, total_diff: totalThis - totalPrev };
+  return { month: monthId, spend: spend };
 }
 
-// Chuỗi giá trị quỹ trong khoảng (endMonth - range .. endMonth). % so với giá trị gần nhất trước đó (kể cả ngoài khoảng).
-function buildFundSeries_(values, fundId, endMonth, range) {
-  var start = shiftMonth_(endMonth, -range);
-  var all = values
-    .filter(function (v) { return v.investment_id === fundId && v.value !== null && v.month_id <= endMonth; })
-    .sort(function (a, b) { return a.month_id.localeCompare(b.month_id); });
-  var points = [];
-  for (var i = 0; i < all.length; i++) {
-    if (all[i].month_id < start) continue;
-    var prev = i > 0 ? all[i - 1].value : null;
-    points.push({ month_id: all[i].month_id, value: all[i].value, pct: computePct_(all[i].value, prev) });
-  }
-  var change = null;
-  if (points.length >= 2) {
-    var first = points[0].value, last = points[points.length - 1].value;
-    change = { from_month: points[0].month_id, to_month: points[points.length - 1].month_id, from: first, to: last, pct: computePct_(last, first) };
-  }
-  return { points: points, change: change };
+function newest_(a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }
+
+function buildState_(db, wanted) {
+  var months = computeMonths_(db);
+  var ids = months.map(function (m) { return m.id; });
+  var current = ids.indexOf(wanted) !== -1 ? wanted : (ids[ids.length - 1] || '');
+  var templates = db.templates.slice().sort(function (a, b) { return a.sort_order - b.sort_order; }).map(strip_);
+  var cards = db.cards.map(function (c) {
+    var all = db.card_tx.filter(function (t) { return t.card_id === c.id; });
+    var out = strip_(c);
+    out.monthly_total = sum_(inMonth_(all, current));
+    out.tx_count = all.length;
+    return out;
+  });
+  var raw = db.months.filter(function (m) { return m.id === current; })[0];
+  return {
+    months: months, month_id: current, templates: templates, cards: cards,
+    expenses: raw ? monthExpenses_(db, raw) : [],
+    card_tx: inMonth_(db.card_tx, current).sort(newest_).map(strip_),
+    investment: investmentState_(db, current),
+    summary: current ? summaryOf_(db, current) : null,
+    notice: ''
+  };
 }
 
-// Số cộng dồn của sổ vào cuối mỗi tháng trong khoảng. monthIds: các tháng hiện có (để hiện cả tháng chưa cộng).
-// Lịch sử cộng dồn không mất khi xóa tháng nên các tháng có entry vẫn được hiện.
-function buildSavingsSeries_(inv, entries, monthIds, endMonth, range) {
-  var start = shiftMonth_(endMonth, -range);
-  var mine = entries.filter(function (e) { return e.investment_id === inv.id && e.amount !== null; });
-  var created = String(inv.created_at || '').slice(0, 7);
-  var set = {};
-  monthIds.forEach(function (m) { if (m >= start && m <= endMonth && (!created || m >= created)) set[m] = true; });
-  mine.forEach(function (e) { if (e.month_id >= start && e.month_id <= endMonth) set[e.month_id] = true; });
-  return Object.keys(set).sort().map(function (m) {
-    var total = inv.opening_balance || 0;
-    var added = 0;
-    mine.forEach(function (e) {
-      if (e.month_id <= m) total += e.amount;
-      if (e.month_id === m) added += e.amount;
-    });
-    return { month_id: m, total: total, added: added };
-  });
+function strip_(row) {
+  var out = {};
+  Object.keys(row).forEach(function (k) { if (k !== '_row') out[k] = row[k]; });
+  return out;
 }

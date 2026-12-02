@@ -7,14 +7,14 @@
   <title>1Money</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/tokens.css?v=3" />
-  <link rel="stylesheet" href="css/app.css?v=3" />
+  <link rel="stylesheet" href="css/tokens.css?v=4" />
+  <link rel="stylesheet" href="css/app.css?v=4" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <section id="auth-screen" class="center">
     <div class="glass auth-card">
-      <h1>1Money</h1>
+      <h1 class="brand"><img src="icons/icon.svg" alt="" />1Money</h1>
       <p id="auth-status" class="sub">Đang kiểm tra phiên đăng nhập...</p>
       <div id="google-btn" class="hidden"></div>
       <form id="pin-box" class="hidden stack">
@@ -29,7 +29,7 @@
 
   <div id="app-screen" class="shell hidden">
     <header class="glass top">
-      <strong>1Money</strong>
+      <strong class="brand"><img src="icons/icon.svg" alt="" />1Money</strong>
       <select id="month-select" aria-label="Tháng đang xem"></select>
       <button id="btn-new-month" type="button" class="btn-primary">+ Tháng</button>
     </header>
@@ -44,12 +44,14 @@
   </div>
 
   <div id="modal" class="backdrop hidden"></div>
+  <div id="sync" class="sync hidden" role="status"></div>
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script src="js/config.js?v=3"></script>
-  <script src="js/format.js?v=3"></script>
-  <script src="js/api.js?v=3"></script>
-  <script src="js/charts.js?v=3"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/config.js?v=4"></script>
+  <script src="js/format.js?v=4"></script>
+  <script src="js/api.js?v=4"></script>
+  <script src="js/charts.js?v=4"></script>
+  <script src="js/report.js?v=4"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>
