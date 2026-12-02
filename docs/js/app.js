@@ -1,7 +1,9 @@
 (function () {
   var F = window.Format, Api = window.ApiClient;
   var PIN_KEY = '1money_pin_hash', PIN_FAIL_KEY = '1money_pin_fails', PIN_MAX_FAILS = 5;
-  var TYPES = { fixed: 'Cố định', variable: 'Không cố định', linked: 'Liên kết', adhoc: 'Phát sinh' };
+  var TYPES = { fixed: 'Cố định', variable: 'Không cố định', card: 'Thẻ tín dụng', adhoc: 'Phát sinh', invest: 'Đầu tư' };
+  var moreSub = '', cardQuery = '', invQuery = '';
+  var charts = { spend: { range: 3, kind: 'bar' }, inv: { range: 3, kind: 'bar', item: '' } };
   var data = null, tab = 'expenses', email = '', pinMode = 'unlock', busy = false, unlocked = false;
   var $ = function (id) { return document.getElementById(id); };
 
@@ -32,7 +34,7 @@
   function currentMonth() { return data.months.filter(function (m) { return m.id === data.month_id; })[0]; }
   function isLocked(id) { return data.months.some(function (m) { return m.id === (id || data.month_id) && m.status === 'locked'; }); }
   function guard(fn) {
-    return function () { if (isLocked()) return toast('Tháng ' + F.month(data.month_id) + ' đã khóa. Mở khóa ở tab Nguồn tiền nếu cần sửa.', true); fn(); };
+    return function () { if (isLocked()) return toast('Tháng ' + F.month(data.month_id) + ' đã khóa. Mở khóa ở Thêm > Nguồn tiền nếu cần sửa.', true); fn(); };
   }
 
   var toastTimer;
@@ -67,9 +69,21 @@
     return true;
   }
 
+  function ask(message) { return window.confirm(message); }
+  function plain(s) { return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase(); }
+  // Ô tìm kiếm: chỉ vẽ lại danh sách để không mất con trỏ khi đang gõ
+  function searchable(placeholder, value, onQuery, build) {
+    var list = el('div', {});
+    function draw(q) { list.textContent = ''; list.append.apply(list, [].concat(build(plain(q.trim())))); }
+    var input = el('input', { type: 'search', className: 'search', placeholder: placeholder, value: value, 'aria-label': placeholder,
+      oninput: function () { onQuery(input.value); draw(input.value); } });
+    draw(value);
+    return [input, list];
+  }
+
   // ---------- Modal biểu mẫu ----------
   function closeModal() { $('modal').classList.add('hidden'); $('modal').textContent = ''; }
-  function form(title, fields, onSave, onDelete, deleteText) {
+  function form(title, fields, onSave, onDelete, deleteText, confirmText) {
     var inputs = {}, requestId = '', lastBody = '';
     var body = fields.map(function (f) {
       var input;
@@ -105,7 +119,7 @@
     } }, el('h3', {}, title), body,
       el('div', { className: 'btn-row' }, btn('Hủy', closeModal), el('button', { type: 'submit', className: 'btn-primary' }, 'Lưu')),
       onDelete ? el('div', { className: 'btn-row', style: 'margin-top:10px' }, btn(deleteText || 'Xóa', async function () {
-        if (window.confirm((deleteText || 'Xóa') + '? Không hoàn tác được.') && await onDelete()) closeModal();
+        if (ask(confirmText || (deleteText || 'Xóa') + '? Không hoàn tác được.') && await onDelete()) closeModal();
       }, 'btn-danger')) : null);
     $('modal').textContent = '';
     $('modal').append(node);
@@ -113,8 +127,8 @@
   }
 
   function today() {
-    var d = new Date(), t = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-    return t.slice(0, 7) === data.month_id ? t : data.month_id + '-01';
+    var d = new Date(), t = today_() + '-' + String(d.getDate()).padStart(2, '0');
+    return !data.month_id || t.slice(0, 7) === data.month_id ? t : data.month_id + '-01';
   }
   function nextMonthId() {
     var last = data.months.length ? data.months[data.months.length - 1].id : '';
@@ -154,12 +168,21 @@
         send('expense_set_paid', { id: e.id, month: data.month_id, version: e.version, is_paid: box.checked });
       } });
       var money = e.amount === null ? btn('Chưa nhập', guard(function () { expenseForm(e); }), 'missing') : F.vnd(e.amount);
-      return row({ cls: e.is_paid ? 'paid' : '', lead: el('label', { className: 'check' }, box), name: e.name, meta: TYPES[e.type], money: money,
-        action: e.type === 'linked' ? btn('›', function () { go(e.id === 'link_card' ? 'cards' : 'invest'); }, 'icon-btn') : editBtn(guard(function () { expenseForm(e); })) });
+      var action;
+      if (e.linked) action = btn('›', function () { go(e.type === 'card' ? 'cards' : 'invest'); }, 'icon-btn');
+      else if (e.type === 'invest') {
+        action = btn('×', guard(function () {
+          if (ask('Xóa khoản "' + e.name + '"? Số dư sẽ thay đổi.')) send('expense_delete', { id: e.id, version: e.version });
+        }), 'icon-btn editable');
+        action.setAttribute('aria-label', 'Xóa');
+      } else action = editBtn(guard(function () { expenseForm(e); }));
+      return row({ cls: e.is_paid ? 'paid' : '', lead: el('label', { className: 'check' }, box), name: e.name, meta: e.meta || TYPES[e.type], money: money, action: action });
     });
+    var total = kpi('Tổng nguồn tiền', m.total_income);
+    total.classList.add('big');
+    total.append(el('small', {}, 'Dư tháng trước: ' + F.vnd(m.prev_balance)), el('small', {}, 'Nguồn tiền tháng mới: ' + F.vnd(m.new_income)));
     return [
-      card(null, el('div', { className: 'kpis' }, kpi('Tổng nguồn tiền', m.total_income), kpi('Dư tháng trước', m.prev_balance),
-        kpi('Đã trả', m.paid), kpi('Còn phải trả', m.unpaid), kpi('Số dư hiện tại', m.current_balance), kpi('Dự kiến còn', m.projected_balance)),
+      card(null, el('div', { className: 'kpis' }, total, kpi('Đã trả', m.paid), kpi('Số dư hiện tại', m.current_balance)),
         m.missing_count ? el('p', { className: 'sub', style: 'margin-top:10px' }, m.missing_count + ' khoản chưa nhập số tiền nên chưa được tính.') : null),
       el('div', { className: 'btn-row' }, btn('+ Khoản chi', guard(function () { expenseForm(); }), 'btn-primary editable'),
         btn('Lấy khoản mẫu', guard(function () { send('expense_sync_templates', { month: data.month_id }); }), 'editable')),
@@ -169,27 +192,33 @@
 
   // ---------- Nguồn tiền ----------
   function monthForm(m) {
-    var latest = m.id === data.months[data.months.length - 1].id;
     form('Tháng ' + F.month(m.id), [
       { key: 'new_income', label: 'Nguồn tiền mới (₫)', type: 'money', value: m.new_income },
       { key: 'note', label: 'Ghi chú', value: m.note }
-    ], function (v, rid) { return send('month_update', Object.assign(v, { id: m.id, version: m.version }), rid); },
-      latest ? function () { return send('month_delete', { id: m.id, version: m.version, confirm: m.id }); } : null,
-      'Xóa tháng và các khoản chi của tháng');
+    ], function (v, rid) { return send('month_update', Object.assign(v, { id: m.id, version: m.version }), rid); });
+  }
+  function deleteMonth(m) {
+    if (m.status === 'locked') return toast('Tháng đã khóa. Hãy mở khóa trước khi xóa.', true);
+    if (ask('XÓA tháng ' + F.month(m.id) + '?\nSẽ xóa nguồn tiền, ' + m.expense_count + ' khoản chi và ' + m.card_tx_count +
+      ' giao dịch thẻ của tháng. Tiền đầu tư được giữ lại.\nSố dư các tháng sau sẽ được tính lại. Không hoàn tác được.')) {
+      send('month_delete', { id: m.id, version: m.version, confirm: m.id });
+    }
   }
   function viewIncomes() {
-    return [card('Nguồn tiền theo tháng', data.months.slice().reverse().map(function (m) {
+    if (!data.months.length) return [card(null, note('Chưa có tháng nào. Bấm "+ Tháng" để tạo.'))];
+    return [card(null, data.months.slice().reverse().map(function (m) {
       var locked = m.status === 'locked';
       return el('div', { className: 'row', style: 'flex-wrap:wrap' },
-        el('div', { className: 'main' }, el('div', { className: 'name' }, el('b', {}, F.month(m.id)), locked ? ' · 🔒 Đã khóa' : ' · Đang mở'),
+        el('div', { className: 'main' }, el('div', { className: 'name' }, el('b', {}, F.month(m.id)), locked ? ' · Đã khóa' : ' · Đang mở'),
           el('div', { className: 'meta' }, 'Dư tháng trước ' + F.vnd(m.prev_balance) + ' + mới ' + F.vnd(m.new_income)),
           m.note ? el('div', { className: 'meta' }, m.note) : null),
         el('div', { className: 'money' }, F.vnd(m.total_income)),
         el('div', { className: 'btn-row', style: 'width:100%' },
           btn('Sửa', function () { if (locked) return toast('Tháng đã khóa, không thể sửa.', true); monthForm(m); }),
           btn(locked ? 'Mở khóa' : 'Khóa sổ', function () {
-            if (window.confirm((locked ? 'Mở khóa' : 'Khóa sổ') + ' tháng ' + F.month(m.id) + '?')) send('month_set_status', { id: m.id, version: m.version, status: locked ? 'open' : 'locked' });
-          })));
+            if (ask((locked ? 'Mở khóa' : 'Khóa sổ') + ' tháng ' + F.month(m.id) + '?')) send('month_set_status', { id: m.id, version: m.version, status: locked ? 'open' : 'locked' });
+          }),
+          btn('Xóa', function () { deleteMonth(m); }, 'btn-danger')));
     }))];
   }
 
@@ -199,7 +228,8 @@
     if (c) fields.push({ key: 'is_active', label: 'Đang sử dụng', type: 'checkbox', value: c.is_active });
     form(c ? 'Sửa thẻ' : 'Thêm thẻ', fields, function (v, rid) {
       return c ? send('card_update', Object.assign(v, { id: c.id, version: c.version }), rid) : send('card_add', v, rid);
-    }, c && !c.tx_count ? function () { return send('card_delete', { id: c.id, version: c.version }); } : null);
+    }, c ? function () { return send('card_delete', { id: c.id, version: c.version, confirm: c.id }); } : null, 'Xóa thẻ',
+      c && 'XÓA thẻ "' + c.name + '"?\nSẽ xóa luôn ' + c.tx_count + ' giao dịch của thẻ ở mọi tháng và tính lại số dư. Không hoàn tác được.');
   }
   function cardTxForm(t) {
     var options = data.cards.filter(function (c) { return c.is_active || (t && t.card_id === c.id); }).map(function (c) { return [c.id, c.name]; });
@@ -217,85 +247,149 @@
     var names = {};
     data.cards.forEach(function (c) { names[c.id] = c.name; });
     var total = data.cards.reduce(function (s, c) { return s + c.monthly_total; }, 0);
+    var cardList = card('Danh sách thẻ', data.cards.length ? data.cards.map(function (c) {
+      return row({ name: c.name + (c.is_active ? '' : ' (ngừng dùng)'), meta: c.note_limit, money: F.vnd(c.monthly_total), action: btn('✎', function () { cardForm(c); }, 'icon-btn') });
+    }) : note('Chưa có thẻ nào.'));
+    if (!data.month_id) return [el('div', { className: 'btn-row' }, btn('+ Thẻ mới', function () { cardForm(); }, 'btn-primary')), cardList];
     return [
       card(null, el('div', { className: 'kpis' }, kpi('Tổng chi thẻ tháng ' + F.month(data.month_id), total))),
       el('div', { className: 'btn-row' }, btn('+ Giao dịch', guard(function () { cardTxForm(); }), 'btn-primary editable'), btn('+ Thẻ mới', function () { cardForm(); })),
-      card('Danh sách thẻ', data.cards.length ? data.cards.map(function (c) {
-        return row({ name: c.name + (c.is_active ? '' : ' (ngừng dùng)'), meta: c.note_limit, money: F.vnd(c.monthly_total), action: btn('✎', function () { cardForm(c); }, 'icon-btn') });
-      }) : note('Chưa có thẻ nào.')),
-      card('Nhật ký quẹt thẻ', data.card_tx.length ? el('div', { className: 'editable' }, data.card_tx.map(function (t) {
-        return row({ name: t.description || names[t.card_id], meta: F.date(t.date) + ' · ' + names[t.card_id], money: F.vnd(t.amount), action: editBtn(guard(function () { cardTxForm(t); })) });
-      })) : note('Tháng này chưa có giao dịch.'))
+      cardList,
+      card('Nhật ký quẹt thẻ', searchable('Tìm theo tên thẻ', cardQuery, function (q) { cardQuery = q; }, function (q) {
+        var found = data.card_tx.filter(function (t) { return plain(names[t.card_id]).indexOf(q) !== -1; });
+        if (!found.length) return note(q ? 'Không có giao dịch khớp.' : 'Tháng này chưa có giao dịch.');
+        var sum = found.reduce(function (s, t) { return s + t.amount; }, 0);
+        return [q ? note(found.length + ' giao dịch · ' + F.vnd(sum)) : '', el('div', { className: 'editable' }, found.map(function (t) {
+          return row({ name: t.description || names[t.card_id], meta: F.date(t.date) + ' · ' + names[t.card_id], money: F.vnd(t.amount), action: editBtn(guard(function () { cardTxForm(t); })) });
+        }))];
+      }))
     ];
   }
 
-  // ---------- Đầu tư ----------
-  function invTxForm(t) {
-    form(t ? 'Sửa giao dịch đầu tư' : 'Thêm giao dịch đầu tư', [
-      { key: 'date', label: 'Ngày', type: 'date', value: t ? t.date : today() },
-      { key: 'sub_category', label: 'Danh mục', type: 'select', value: t && t.sub_category, options: data.sub_categories.map(function (s) { return [s.name, (s.parent === 'ccq' ? 'Chứng chỉ quỹ' : 'Tiền tiết kiệm') + ' › ' + s.name]; }) },
-      { key: 'description', label: 'Nội dung', value: t && t.description },
-      { key: 'amount', label: 'Số tiền (₫)', type: 'money', value: t && t.amount }
+  // ---------- Đầu tư: Danh mục > Tên đầu tư > Lần nạp ----------
+  function allItems() {
+    return data.investment.categories.reduce(function (out, c) {
+      return out.concat(c.items.map(function (i) { return { item: i, cat: c }; }));
+    }, []);
+  }
+  function categoryForm(c) {
+    form(c ? 'Sửa danh mục' : 'Tạo danh mục', [{ key: 'name', label: 'Tên danh mục', value: c && c.name }], function (v, rid) {
+      return c ? send('cat_update', Object.assign(v, { id: c.id, version: c.version }), rid) : send('cat_add', v, rid);
+    }, c ? function () { return send('cat_delete', { id: c.id, version: c.version }); } : null, 'Xóa danh mục');
+  }
+  function catOptions() { return data.investment.categories.map(function (c) { return [c.id, c.name]; }); }
+  function newItemForm(c) {
+    form('Tạo tên đầu tư · ' + c.name, [
+      { key: 'name', label: 'Tên con danh mục / tên tiền đầu tư', value: '' },
+      { key: 'amount', label: 'Số tiền nạp (₫) — để trống nếu chưa nạp', type: 'money' },
+      { key: 'date', label: 'Ngày nạp', type: 'date', value: today() }
+    ], function (v, rid) { return send('item_add', Object.assign(v, { cat_id: c.id }), rid); });
+  }
+  function itemForm(i) {
+    form('Sửa tên đầu tư', [
+      { key: 'name', label: 'Tên', value: i.name },
+      { key: 'cat_id', label: 'Danh mục', type: 'select', value: i.cat_id, options: catOptions() }
+    ], function (v, rid) { return send('item_update', Object.assign(v, { id: i.id, version: i.version }), rid); },
+      function () { return send('item_delete', { id: i.id, version: i.version, confirm: i.id }); }, 'Xóa (nhập nhầm)',
+      'XÓA "' + i.name + '"?\nXóa cả ' + i.deposit_count + ' lần nạp, tiền được trả lại nguồn ở các tháng đó. Không hoàn tác được.');
+  }
+  function settle(i) {
+    if (ask('TẤT TOÁN "' + i.name + '"?\nXóa sạch dữ liệu đầu tư của tên này (lũy kế ' + F.vnd(i.total) + ').\n' +
+      'Chi tiêu các tháng được giữ thành dòng "Đã tất toán" để số dư không đổi. Tiền nhận về (nếu có) hãy cộng vào Nguồn tiền mới.\nKhông hoàn tác được.')) {
+      send('item_settle', { id: i.id, version: i.version, confirm: i.id });
+    }
+  }
+  function depositForm(d, itemId) {
+    var options = allItems().map(function (x) { return [x.item.id, x.cat.name + ' › ' + x.item.name]; });
+    form(d ? 'Sửa lần nạp' : 'Nạp thêm tiền', [
+      { key: 'item_id', label: 'Tên đầu tư', type: 'select', value: d ? d.item_id : itemId, options: options },
+      { key: 'amount', label: 'Số tiền (₫)', type: 'money', value: d && d.amount },
+      { key: 'date', label: 'Ngày nạp', type: 'date', value: d ? d.date : today() },
+      { key: 'description', label: 'Nội dung', value: d && d.description }
     ], function (v, rid) {
-      return t ? send('inv_tx_update', Object.assign(v, { id: t.id, version: t.version }), rid) : send('inv_tx_add', v, rid);
-    }, t ? function () { return send('inv_tx_delete', { id: t.id, version: t.version }); } : null);
+      return d ? send('dep_update', Object.assign(v, { id: d.id, version: d.version }), rid) : send('dep_add', v, rid);
+    }, d ? function () { return send('dep_delete', { id: d.id, version: d.version }); } : null, 'Xóa lần nạp');
   }
   function viewInvest() {
-    var inv = data.investment, m = currentMonth();
-    var history = data.ccq_history;
-    var now = history.filter(function (h) { return h.month === data.month_id; })[0];
-    function group(parent, title, total) {
-      return [row({ name: el('b', {}, title), money: el('b', {}, F.vnd(total)) })].concat(inv.by_sub.filter(function (s) { return s.parent === parent; }).map(function (s) {
-        return row({ name: '— ' + s.name, money: F.vnd(s.amount) });
-      }));
-    }
-    return [
-      card('Phân bổ tháng ' + F.month(data.month_id), group('ccq', 'Chứng chỉ quỹ', inv.ccq), group('savings', 'Tiền tiết kiệm', inv.savings),
-        row({ name: 'Từ Chi tiêu', meta: 'Khoản có chữ "Đầu tư" · đã trả ' + F.vnd(inv.from_expenses_paid), money: F.vnd(inv.from_expenses) })),
-      el('div', { className: 'btn-row' }, btn('+ Giao dịch', guard(function () { invTxForm(); }), 'btn-primary editable'),
-        btn('Nhập giá trị CCQ', guard(function () {
-          form('Tổng giá trị CCQ cuối tháng ' + F.month(m.id), [{ key: 'value', label: 'Giá trị (₫)', type: 'money', value: now.total_ccq_value }],
-            function (v, rid) { return send('ccq_set_value', { id: m.id, version: m.version, value: v.value }, rid); });
-        }), 'editable')),
-      card('Theo dõi CCQ hàng tháng', el('div', { className: 'table-wrap' }, el('table', {},
-        el('tr', {}, ['Tháng', 'Giá trị', 'Mua thêm', 'Chênh lệch', '%'].map(function (h) { return el('th', {}, h); })),
-        history.slice().reverse().map(function (h) {
-          var cls = h.diff_amount > 0 ? 'good' : h.diff_amount < 0 ? 'bad' : '';
-          return el('tr', {}, el('td', {}, F.month(h.month)), el('td', {}, h.total_ccq_value === null ? '—' : F.short(h.total_ccq_value)), el('td', {}, F.short(h.added_in_month)),
-            el('td', { className: cls }, h.diff_amount === null ? '—' : (h.diff_amount > 0 ? '+' : '') + F.short(h.diff_amount)), el('td', { className: cls }, F.pct(h.growth_pct)));
-        })))),
-      card('Nhật ký đầu tư', data.inv_tx.length ? el('div', { className: 'editable' }, data.inv_tx.map(function (t) {
-        return row({ name: t.description || t.sub_category, meta: F.date(t.date) + ' · ' + t.sub_category, money: F.vnd(t.amount), action: editBtn(guard(function () { invTxForm(t); })) });
-      })) : note('Tháng này chưa có giao dịch.'))
+    var inv = data.investment, label = data.month_id ? F.month(data.month_id) : '';
+    var names = {};
+    allItems().forEach(function (x) { names[x.item.id] = { item: x.item.name, cat: x.cat.name }; });
+    var head = [
+      card(null, el('div', { className: 'kpis' }, kpi('Lũy kế đầu tư', inv.total), kpi('Nạp trong tháng ' + label, inv.month_added))),
+      el('div', { className: 'btn-row' }, btn('Tạo danh mục', function () { categoryForm(); }, 'btn-primary'))
     ];
+    var cats = inv.categories.map(function (c) {
+      return card(null,
+        row({ name: el('b', {}, c.name), meta: 'Lũy kế ' + F.vnd(c.total), action: editBtn(function () { categoryForm(c); }) }),
+        c.items.map(function (i) {
+          return el('div', { className: 'row', style: 'flex-wrap:wrap' },
+            el('div', { className: 'main' }, el('div', { className: 'name' }, i.name), el('div', { className: 'meta' }, 'Nạp tháng này: ' + F.vnd(i.month_added))),
+            el('div', { className: 'money' }, el('b', {}, F.vnd(i.total))),
+            el('div', { className: 'btn-row', style: 'width:100%' },
+              btn('Nạp tiền', function () { depositForm(null, i.id); }), btn('Sửa', function () { itemForm(i); }),
+              btn('Tất toán', function () { settle(i); }, 'btn-danger')));
+        }),
+        el('div', { className: 'btn-row', style: 'margin-top:8px' }, btn('+ Tạo tên con danh mục', function () { newItemForm(c); })));
+    });
+    return head.concat(cats.length ? cats : [card(null, note('Chưa có danh mục. Bấm "Tạo danh mục" để bắt đầu.'))],
+      card('Nhật ký đầu tư', searchable('Tìm theo tên, danh mục, nội dung', invQuery, function (q) { invQuery = q; }, function (q) {
+        var found = inv.deposits.filter(function (d) { return plain(names[d.item_id].item + ' ' + names[d.item_id].cat + ' ' + d.description).indexOf(q) !== -1; });
+        if (!found.length) return note(q ? 'Không có lần nạp khớp.' : 'Chưa có lần nạp nào.');
+        var sum = found.reduce(function (s, d) { return s + d.amount; }, 0);
+        return [note(found.length + ' lần nạp · ' + F.vnd(sum))].concat(found.map(function (d) {
+          return row({ name: names[d.item_id].item, meta: F.date(d.date) + ' · ' + names[d.item_id].cat + (d.description ? ' · ' + d.description : ''), money: F.vnd(d.amount),
+            action: btn('✎', function () {
+              if (isLocked(d.date.slice(0, 7))) return toast('Tháng ' + F.month(d.date.slice(0, 7)) + ' đã khóa.', true);
+              depositForm(d);
+            }, 'icon-btn') });
+        }));
+      })));
   }
 
   // ---------- Summary ----------
-  function viewSummary() {
-    var s = data.summary, a = F.month(s.month), b = F.month(s.previous_month);
-    function table(rows) {
-      return el('div', { className: 'table-wrap' }, el('table', {},
-        el('tr', {}, ['Chỉ số', a, b, 'Chênh lệch / %'].map(function (h) { return el('th', {}, h); })),
-        rows.map(function (r) {
-          function v(x) { return x === null ? '—' : (x < 0 ? '-' : '') + F.dots(Math.abs(x)); }
-          return el('tr', {}, el('td', {}, r.label), el('td', {}, v(r.current)), el('td', {}, v(r.previous)),
-            el('td', {}, r.diff === null ? '—' : (r.diff > 0 ? '+' : '') + v(r.diff), el('br'), F.pct(r.pct)));
-        })));
-    }
-    var overview = s.overview.filter(function (r) { return ['Tổng nguồn tiền', 'Đã trả', 'Còn phải trả', 'Số dư hiện tại', 'Dự kiến còn'].indexOf(r.label) !== -1; });
+  function compareTable(first, rows) {
+    var s = data.summary;
+    function v(x) { return (x < 0 ? '-' : '') + F.dots(Math.abs(x)); }
+    return el('div', { className: 'table-wrap' }, el('table', {},
+      el('tr', {}, [first, F.month(s.month), F.month(s.previous_month), 'Chênh lệch / %'].map(function (h) { return el('th', {}, h); })),
+      rows.map(function (r) {
+        return el('tr', {}, el('td', {}, r.label), el('td', {}, v(r.current)), el('td', {}, v(r.previous)),
+          el('td', {}, (r.diff > 0 ? '+' : '') + v(r.diff), el('br'), F.pct(r.pct)));
+      })));
+  }
+  function segment(options, value, onPick) {
+    return el('div', { className: 'seg' }, options.map(function (o) {
+      return btn(o[1], function () { onPick(o[0]); render(); }, value === o[0] ? 'on' : '');
+    }));
+  }
+  function trend(state, rows) {
+    var ids = data.summary.month_ids.slice(-state.range);
     return [
-      s.previous_exists ? null : el('div', { className: 'banner' }, 'Chưa có dữ liệu tháng ' + b + ', kỳ trước được tính là 0.'),
-      card('Tổng quan (₫)', table(s.overview)),
-      card('1. So sánh tổng quan tài chính', window.Charts.grouped(overview, a, b)),
-      card('Chi tiêu theo loại (₫)', table(s.types)),
-      card('2. So sánh cơ cấu chi tiêu', window.Charts.grouped(s.types, a, b)),
-      card('3. Tỷ trọng chi tiêu tháng ' + a, window.Charts.pie(s.types)),
-      card('Đầu tư (₫)', table(s.investments)),
-      card('4. So sánh danh mục đầu tư & giá trị CCQ', window.Charts.grouped(s.investments, a, b))
+      segment([[1, '1 tháng'], [3, '3 tháng'], [6, '6 tháng']], state.range, function (v) { state.range = v; }),
+      segment([['bar', 'Cột'], ['line', 'Đường']], state.kind, function (v) { state.kind = v; }),
+      window.Charts.series(ids.map(function (id) { return id.slice(5) + '/' + id.slice(2, 4); }),
+        rows.map(function (r) { return { label: r.label, values: r.values.slice(-state.range) }; }), state.kind)
+    ];
+  }
+  function viewSummary() {
+    var s = data.summary, state = charts.inv;
+    if (state.item && !s.items.some(function (i) { return i.id === state.item; })) state.item = '';
+    var picker = el('select', { 'aria-label': 'Chọn tên đầu tư', style: 'margin:10px 0', onchange: function () { state.item = picker.value; render(); } },
+      el('option', { value: '' }, 'Tất cả tên đầu tư'), s.items.map(function (i) { return el('option', { value: i.id }, i.category + ' › ' + i.label); }));
+    picker.value = state.item;
+    var shown = s.items.filter(function (i) { return !state.item || i.id === state.item; });
+    return [
+      s.previous_exists ? null : el('div', { className: 'banner' }, 'Chưa tạo tháng ' + F.month(s.previous_month) + ', nguồn tiền kỳ trước tính là 0.'),
+      card('Tổng quan (₫)', compareTable('Chỉ số', s.overview)),
+      card('Chi tiêu: so với tháng liền kề (₫)', compareTable('Loại', s.types)),
+      card('Chi tiêu: biểu đồ', trend(charts.spend, s.types)),
+      card('Tỷ trọng chi tiêu tháng ' + F.month(s.month), window.Charts.pie(s.types)),
+      card('Đầu tư: tiền nạp so với tháng liền kề (₫)', s.items.length ? compareTable('Tên', s.items) : note('Chưa có tên đầu tư nào.')),
+      s.items.length ? card('Đầu tư: biểu đồ tiền nạp', picker, trend(state, shown)) : null
     ];
   }
 
-  // ---------- Khoản mẫu & cài đặt ----------
+  // ---------- Thêm: Nguồn tiền / Khoản mẫu / Cài đặt ----------
   function templateForm(t) {
     form(t ? 'Sửa khoản mẫu' : 'Thêm khoản mẫu', [
       { key: 'name', label: 'Tên khoản', value: t && t.name },
@@ -306,53 +400,57 @@
       return t ? send('template_update', Object.assign(v, { id: t.id, version: t.version }), rid) : send('template_add', v, rid);
     }, t ? function () { return send('template_delete', { id: t.id, version: t.version }); } : null);
   }
-  function viewMore() {
-    return [
-      card('Khoản mẫu', note('Khoản được chọn sẽ tự xuất hiện khi tạo tháng mới.'),
-        data.templates.map(function (t) {
-          var box = el('input', { type: 'checkbox', checked: t.is_selected, 'aria-label': 'Chọn: ' + t.name, onchange: function () {
-            send('template_update', Object.assign({}, t, { is_selected: box.checked }));
-          } });
-          return row({ lead: el('label', { className: 'check' }, box), name: t.name, meta: t.is_fixed ? 'Cố định' : 'Không cố định', money: t.is_fixed ? F.vnd(t.template_amount) : '—', action: btn('✎', function () { templateForm(t); }, 'icon-btn') });
+  function viewTemplates() {
+    return [card(null, note('Khoản được chọn sẽ tự xuất hiện khi tạo tháng mới.'),
+      data.templates.map(function (t) {
+        var box = el('input', { type: 'checkbox', checked: t.is_selected, 'aria-label': 'Chọn: ' + t.name, onchange: function () {
+          send('template_update', Object.assign({}, t, { is_selected: box.checked }));
+        } });
+        return row({ lead: el('label', { className: 'check' }, box), name: t.name, meta: t.is_fixed ? 'Cố định' : 'Không cố định', money: t.is_fixed ? F.vnd(t.template_amount) : '—', action: btn('✎', function () { templateForm(t); }, 'icon-btn') });
+      }),
+      el('div', { className: 'btn-row', style: 'margin-top:10px' }, btn('+ Khoản mẫu', function () { templateForm(); }, 'btn-primary')))];
+  }
+  function viewSettings() {
+    return [card(null, note('Tài khoản: ' + email),
+      el('div', { className: 'stack', style: 'margin-top:12px' },
+        btn('Sao lưu dữ liệu lên Drive', async function (ev) {
+          var b = ev.currentTarget; b.disabled = true; toast('Đang sao lưu...');
+          var res = await Api.call('backup_create', {});
+          b.disabled = false;
+          toast(res.ok ? 'Đã lưu "' + res.data.file_name + '" vào thư mục ' + res.data.folder_name + '.' : 'Lỗi sao lưu: ' + res.error.message, !res.ok);
         }),
-        el('div', { className: 'btn-row', style: 'margin-top:10px' }, btn('+ Khoản mẫu', function () { templateForm(); }, 'btn-primary'))),
-      card('Cài đặt', note('Tài khoản: ' + email),
-        el('div', { className: 'stack', style: 'margin-top:12px' },
-          btn('💾 Sao lưu dữ liệu lên Drive', async function (ev) {
-            var b = ev.currentTarget; b.disabled = true; toast('Đang sao lưu...');
-            var res = await Api.call('backup_create', {});
-            b.disabled = false;
-            toast(res.ok ? 'Đã lưu "' + res.data.file_name + '" vào thư mục ' + res.data.folder_name + '.' : 'Lỗi sao lưu: ' + res.error.message, !res.ok);
-          }),
-          btn('Đổi mã PIN', function () { showPin('setup'); }),
-          btn('Đăng xuất', logout, 'btn-danger')))
-    ];
+        btn('Đổi mã PIN', function () { showPin('setup'); }),
+        btn('Đăng xuất', logout, 'btn-danger')))];
+  }
+  var MORE = { incomes: ['Nguồn tiền', viewIncomes], templates: ['Khoản mẫu', viewTemplates], settings: ['Cài đặt', viewSettings] };
+  function viewMore() {
+    if (!moreSub) {
+      return Object.keys(MORE).map(function (k) {
+        return btn([el('span', {}, MORE[k][0]), el('span', {}, '›')], function () { moreSub = k; render(); window.scrollTo(0, 0); }, 'glass menu-item');
+      });
+    }
+    return [el('div', { className: 'subhead' }, btn('‹ Quay lại', function () { moreSub = ''; render(); }), el('h2', {}, MORE[moreSub][0]))].concat(MORE[moreSub][1]());
   }
 
-  var VIEWS = { expenses: viewExpenses, incomes: viewIncomes, cards: viewCards, invest: viewInvest, summary: viewSummary, more: viewMore };
+  var VIEWS = { expenses: viewExpenses, cards: viewCards, invest: viewInvest, summary: viewSummary, more: viewMore };
   function render() {
     if (!data || !unlocked) return;
     var select = $('month-select');
     select.textContent = '';
-    data.months.slice().reverse().forEach(function (m) { select.append(el('option', { value: m.id }, F.month(m.id) + (m.status === 'locked' ? ' 🔒' : ''))); });
+    data.months.slice().reverse().forEach(function (m) { select.append(el('option', { value: m.id }, F.month(m.id) + (m.status === 'locked' ? ' (khóa)' : ''))); });
     select.value = data.month_id;
     select.classList.toggle('hidden', !data.months.length);
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === tab); });
     var view = $('view');
     view.textContent = '';
-    var lockedView = isLocked() && ['expenses', 'cards', 'invest'].indexOf(tab) !== -1;
+    var lockedView = isLocked() && ['expenses', 'cards'].indexOf(tab) !== -1;
     view.className = 'stack' + (lockedView ? ' locked' : '');
-    if (!data.month_id && tab !== 'more' && !(tab === 'cards')) {
-      view.append(card('Bắt đầu', note('Chưa có tháng nào. Bạn có thể khai báo khoản mẫu ở mục Thêm trước, rồi tạo tháng đầu tiên.'),
+    if (!data.month_id && (tab === 'expenses' || tab === 'summary')) {
+      view.append(card('Bắt đầu', note('Chưa có tháng nào. Bạn có thể khai báo khoản mẫu ở Thêm > Khoản mẫu trước, rồi tạo tháng đầu tiên.'),
         el('div', { className: 'btn-row', style: 'margin-top:12px' }, btn('+ Tạo tháng', newMonthForm, 'btn-primary'))));
       return;
     }
-    if (!data.month_id && tab === 'cards') {
-      view.append(card('Thẻ tín dụng', data.cards.map(function (c) { return row({ name: c.name, meta: c.note_limit, action: btn('✎', function () { cardForm(c); }, 'icon-btn') }); }),
-        el('div', { className: 'btn-row' }, btn('+ Thẻ mới', function () { cardForm(); }, 'btn-primary'))));
-      return;
-    }
-    if (lockedView) view.append(el('div', { className: 'banner' }, '🔒 Tháng ' + F.month(data.month_id) + ' đã khóa — chỉ xem.'));
+    if (lockedView) view.append(el('div', { className: 'banner' }, 'Tháng ' + F.month(data.month_id) + ' đã khóa — chỉ xem.'));
     view.append.apply(view, VIEWS[tab]().filter(Boolean));
   }
   function go(name) { tab = name; render(); window.scrollTo(0, 0); }
@@ -412,7 +510,7 @@
   $('btn-pin-reset').addEventListener('click', logout);
   $('btn-new-month').addEventListener('click', function () { if (data) newMonthForm(); });
   $('month-select').addEventListener('change', function () { send('state_get', { month: this.value }); });
-  document.querySelectorAll('.nav button').forEach(function (b) { b.addEventListener('click', function () { go(b.dataset.tab); }); });
+  document.querySelectorAll('.nav button').forEach(function (b) { b.addEventListener('click', function () { if (b.dataset.tab === 'more') moreSub = ''; go(b.dataset.tab); }); });
 
   function initGoogle(retries) {
     if (window.google && window.google.accounts) {

@@ -48,6 +48,17 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--accent); m
 .row .money { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .row.paid .name, .row.paid .money { text-decoration: line-through; opacity: .55; }
 .missing { background: var(--warn-bg); color: var(--warn-text); font-weight: 700; border-color: var(--warn-bg); }
+.kpi.big { grid-column: 1 / -1; }
+.kpi.big b { font-size: 26px; }
+.kpi small { display: block; font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.kpi.negative small { color: #fff; }
+.menu-item { width: 100%; display: flex; justify-content: space-between; align-items: center; text-align: left; padding: 16px; font-weight: 700; }
+.subhead { display: flex; align-items: center; gap: 10px; }
+.subhead h2 { margin: 0; font-size: 18px; }
+.seg { display: flex; gap: 6px; margin-bottom: 8px; }
+.seg button { flex: 1; padding: 4px 6px; font-size: 14px; }
+.seg button.on { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); font-weight: 700; }
+.search { margin-bottom: 8px; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn-row > * { flex: 1; }
 .icon-btn { padding: 0; flex: none; }
@@ -65,8 +76,8 @@ svg.chart text { fill: var(--text-secondary); font-size: 11px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; margin-top: 8px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
 
-.nav { position: fixed; left: 0; right: 0; bottom: 0; max-width: 480px; margin: 0 auto; display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: var(--bg-top); border-top: 1px solid var(--glass-border); z-index: 5; }
-.nav button { border: 0; background: none; padding: 4px 0; font-size: 11px; line-height: 1.25; color: var(--text-secondary); min-width: 0; }
+.nav { position: fixed; left: 0; right: 0; bottom: 0; max-width: 480px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); background: var(--bg-top); border-top: 1px solid var(--glass-border); z-index: 5; }
+.nav button { border: 0; background: none; padding: 8px 0; font-size: 13px; line-height: 1.25; color: var(--text-secondary); min-width: 0; }
 .nav button.active { color: var(--accent); font-weight: 700; }
 .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.65); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
 .modal { width: 100%; max-width: 480px; max-height: 90vh; overflow-y: auto; background: var(--bg-bottom); border-radius: 20px 20px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }

@@ -7,8 +7,8 @@
   <title>1Money</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/tokens.css" />
-  <link rel="stylesheet" href="css/app.css" />
+  <link rel="stylesheet" href="css/tokens.css?v=3" />
+  <link rel="stylesheet" href="css/app.css?v=3" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -35,22 +35,21 @@
     </header>
     <main id="view" class="stack"></main>
     <nav class="nav" aria-label="Điều hướng">
-      <button type="button" data-tab="expenses">💸<br>Chi tiêu</button>
-      <button type="button" data-tab="incomes">💰<br>Nguồn tiền</button>
-      <button type="button" data-tab="cards">💳<br>Thẻ</button>
-      <button type="button" data-tab="invest">📈<br>Đầu tư</button>
-      <button type="button" data-tab="summary">📊<br>Summary</button>
-      <button type="button" data-tab="more">☰<br>Thêm</button>
+      <button type="button" data-tab="expenses">Chi tiêu</button>
+      <button type="button" data-tab="cards">Thẻ</button>
+      <button type="button" data-tab="invest">Đầu tư</button>
+      <button type="button" data-tab="summary">Summary</button>
+      <button type="button" data-tab="more">Thêm</button>
     </nav>
   </div>
 
   <div id="modal" class="backdrop hidden"></div>
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script src="js/config.js"></script>
-  <script src="js/format.js"></script>
-  <script src="js/api.js"></script>
-  <script src="js/charts.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/config.js?v=3"></script>
+  <script src="js/format.js?v=3"></script>
+  <script src="js/api.js?v=3"></script>
+  <script src="js/charts.js?v=3"></script>
+  <script src="js/app.js?v=3"></script>
 </body>
 </html>
