@@ -3,6 +3,7 @@
   var PIN_KEY = '1money_pin_hash', PIN_FAIL_KEY = '1money_pin_fails', PIN_MAX_FAILS = 5;
   var TYPES = { fixed: 'Cố định', variable: 'Không cố định', card: 'Thẻ tín dụng', adhoc: 'Phát sinh', invest: 'Đầu tư' };
   var moreSub = '', cardQuery = '', invQuery = '';
+  var reveal = { spend: false, invest: false }; // số tiền mặc định bị che, mỗi lần mở khóa che lại
   var data = null, tab = 'expenses', email = '', pinMode = 'unlock', unlocked = false;
   // Đồng bộ: mọi yêu cầu xếp hàng lần lượt; tick hiện ngay trên máy rồi gửi gộp
   var queue = Promise.resolve(), pending = {}, inflight = {}, tickTimer, wanted = '', switchSeq = 0, stateCache = {};
@@ -29,6 +30,33 @@
       el('div', { className: 'main' }, el('div', { className: 'name' }, opts.name), opts.meta ? el('div', { className: 'meta' }, opts.meta) : null),
       opts.money !== undefined ? el('div', { className: 'money' }, opts.money) : null,
       opts.action || null);
+  }
+  // ---------- Che / hiện số tiền ----------
+  function money(group, n) { return reveal[group] ? F.vnd(n) : '****'; }
+  function eyeBtn(group) {
+    var NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+    function part(tag, attrs) {
+      var n = document.createElementNS(NS, tag);
+      Object.keys(attrs).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+      svg.append(n);
+    }
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    part('path', { d: 'M2 12s3.600-6.500 10-6.500S22 12 22 12s-3.600 6.500-10 6.500S2 12 2 12z' });
+    part('circle', { cx: 12, cy: 12, r: 3 });
+    if (!reveal[group]) part('path', { d: 'M4 20L20 4' }); // gạch chéo = đang che
+    var b = btn(svg, function () {
+      reveal[group] = !reveal[group];
+      render();
+      var again = document.querySelector('.eye');
+      if (again) again.focus();
+    }, 'eye');
+    b.setAttribute('aria-label', reveal[group] ? 'Ẩn số tiền' : 'Hiện số tiền');
+    b.setAttribute('aria-pressed', reveal[group]);
+    return b;
+  }
+  function secretKpi(group, label, value) {
+    return el('div', { className: 'kpi' + (value < 0 ? ' negative' : '') }, el('span', {}, label), el('b', {}, money(group, value)));
   }
   function editBtn(onclick) { var b = btn('✎', onclick, 'icon-btn editable'); b.setAttribute('aria-label', 'Sửa'); return b; }
 
@@ -316,11 +344,11 @@
       } else action = editBtn(guard(function () { expenseForm(e); }));
       return row({ cls: e.is_paid ? 'paid' : '', lead: el('label', { className: 'check' }, box), name: e.name, meta: e.meta || TYPES[e.type], money: money, action: action });
     });
-    var total = kpi('Tổng nguồn tiền', m.total_income);
-    total.append(el('small', {}, 'Dư tháng trước: ' + F.vnd(m.prev_balance)), el('small', {}, 'Tiền mới: ' + F.vnd(m.new_income)));
+    var total = secretKpi('spend', 'Tổng nguồn tiền', m.total_income);
+    total.append(el('small', {}, 'Dư tháng trước: ' + money('spend', m.prev_balance)), el('small', {}, 'Tiền mới: ' + money('spend', m.new_income)));
     return [
-      card(null, el('div', { className: 'hero' + (m.current_balance < 0 ? ' negative' : '') }, el('span', {}, 'Số dư hiện tại'), el('b', {}, F.vnd(m.current_balance))),
-        el('div', { className: 'kpis' }, total, kpi('Đã trả', m.paid)),
+      card(null, el('div', { className: 'hero' + (m.current_balance < 0 ? ' negative' : '') }, el('div', {}, el('span', {}, 'Số dư hiện tại'), el('b', {}, money('spend', m.current_balance))), eyeBtn('spend')),
+        el('div', { className: 'kpis' }, total, secretKpi('spend', 'Đã trả', m.paid)),
         m.missing_count ? el('p', { className: 'sub', style: 'margin-top:10px' }, m.missing_count + ' khoản chưa nhập số tiền nên chưa được tính.') : null),
       el('div', { className: 'btn-row' }, btn('+ Khoản chi', guard(function () { expenseForm(); }), 'btn-primary editable'),
         btn('Lấy khoản mẫu', guard(function () { send('expense_sync_templates', { month: data.month_id }); }), 'editable')),
@@ -381,6 +409,20 @@
       return t ? send('card_tx_update', Object.assign(v, { id: t.id, version: t.version }), rid) : send('card_tx_add', v, rid);
     }, t ? function () { return send('card_tx_delete', { id: t.id, version: t.version }); } : null);
   }
+  // So tổng chi thẻ với tháng liền trước. Chi tăng = xấu (đỏ), giảm = tốt (xanh)
+  function cardCompare(total) {
+    var y = +data.month_id.slice(0, 4), mo = +data.month_id.slice(5);
+    var prevId = (mo === 1 ? y - 1 : y) + '-' + pad(mo === 1 ? 12 : mo - 1);
+    if (!data.months.some(function (x) { return x.id === prevId; })) return el('small', {}, 'Chưa có dữ liệu tháng ' + F.month(prevId) + ' để so sánh.');
+    var before = data.summary.spend.filter(function (r) { return r.type === 'card' && r.month === prevId; })
+      .reduce(function (s, r) { return s + r.amount; }, 0);
+    var diff = total - before, was = 'tháng ' + F.month(prevId) + ' (' + F.vnd(before) + ')';
+    if (!diff) return el('small', {}, '= Không đổi so với ' + was);
+    return el('small', { className: 'trend ' + (diff > 0 ? 'bad' : 'good') },
+      el('span', { className: 'arrow', 'aria-hidden': 'true' }, diff > 0 ? '↑' : '↓'),
+      el('span', {}, (diff > 0 ? 'Tăng ' : 'Giảm ') + F.vnd(Math.abs(diff)) + (before ? ' (' + F.pct(diff / before) + ')' : '') + ' so với ' + was));
+  }
+
   function viewCards() {
     var names = {};
     data.cards.forEach(function (c) { names[c.id] = c.name; });
@@ -390,7 +432,7 @@
     }) : note('Chưa có thẻ nào.'));
     if (!data.month_id) return [el('div', { className: 'btn-row' }, btn('+ Thẻ mới', function () { cardForm(); }, 'btn-primary')), cardList];
     return [
-      card(null, el('div', { className: 'kpis' }, kpi('Tổng chi thẻ tháng ' + F.month(data.month_id), total))),
+      card(null, el('div', { className: 'kpi big' }, el('span', {}, 'Tổng chi tiêu thẻ tháng ' + F.month(data.month_id)), el('b', {}, F.vnd(total)), cardCompare(total))),
       el('div', { className: 'btn-row' }, btn('+ Giao dịch', guard(function () { cardTxForm(); }), 'btn-primary editable'), btn('+ Thẻ mới', function () { cardForm(); })),
       cardList,
       card('Nhật ký quẹt thẻ tháng ' + F.month(data.month_id), searchable('Tìm theo tên thẻ', cardQuery, function (q) { cardQuery = q; }, function (q) {
@@ -477,7 +519,8 @@
     var names = {};
     allItems().forEach(function (x) { names[x.item.id] = { item: x.item.name, cat: x.cat.name }; });
     var head = [
-      card(null, el('div', { className: 'kpis' }, kpi('Lũy kế đầu tư', inv.total), kpi('Nạp trong tháng ' + label, inv.month_added))),
+      card(null, el('div', { className: 'card-head' }, el('h2', {}, 'Tổng quan đầu tư'), eyeBtn('invest')),
+        el('div', { className: 'kpis' }, secretKpi('invest', 'Lũy kế đầu tư', inv.total), kpi('Nạp trong tháng ' + label, inv.month_added))),
       el('div', { className: 'btn-row' }, btn('Tạo danh mục', function () { categoryForm(); }, 'btn-primary'))
     ];
     var cats = inv.categories.map(function (c) {
@@ -508,7 +551,10 @@
   }
 
   // ---------- Summary (xem report.js) ----------
-  function viewSummary() { return [window.Report.render(data, render)]; }
+  function viewSummary() {
+    if (!data.month_id) return [card(null, note('Chưa có tháng nào để lập báo cáo. Hãy bấm "+ Tháng" để tạo.'))];
+    return [window.Report.render(data, render)];
+  }
 
   // ---------- Thêm: Nguồn tiền / Khoản mẫu / Cài đặt ----------
   function templateForm(t) {
@@ -543,7 +589,7 @@
         btn('Đổi mã PIN', function () { showPin('setup'); }),
         btn('Đăng xuất', logout, 'btn-danger')))];
   }
-  var MORE = { incomes: ['Nguồn tiền', viewIncomes], templates: ['Khoản mẫu', viewTemplates], settings: ['Cài đặt', viewSettings] };
+  var MORE = { summary: ['Summary', viewSummary], incomes: ['Nguồn tiền', viewIncomes], templates: ['Khoản mẫu', viewTemplates], settings: ['Cài đặt', viewSettings] };
   function viewMore() {
     if (!moreSub) {
       return Object.keys(MORE).map(function (k) {
@@ -553,7 +599,8 @@
     return [el('div', { className: 'subhead' }, btn('‹ Quay lại', function () { moreSub = ''; render(); }), el('h2', {}, MORE[moreSub][0]))].concat(MORE[moreSub][1]());
   }
 
-  var VIEWS = { expenses: viewExpenses, cards: viewCards, invest: viewInvest, summary: viewSummary, more: viewMore };
+  var VIEWS = { expenses: viewExpenses, cards: viewCards, invest: viewInvest, more: viewMore };
+  function onSummary() { return tab === 'more' && moreSub === 'summary'; }
   function render() {
     if (!data || !unlocked) return;
     var select = $('month-select');
@@ -562,13 +609,13 @@
     select.value = data.month_id;
     select.classList.toggle('hidden', !data.months.length);
     document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === tab); });
-    $('app-screen').classList.toggle('wide', tab === 'summary');
+    $('app-screen').classList.toggle('wide', onSummary());
     var view = $('view');
     var focused = view.contains(document.activeElement) && document.activeElement.type === 'search' ? document.activeElement.getAttribute('aria-label') : '';
     view.textContent = '';
     var lockedView = isLocked() && ['expenses', 'cards'].indexOf(tab) !== -1;
     view.className = 'stack' + (lockedView ? ' locked' : '');
-    if (!data.month_id && (tab === 'expenses' || tab === 'summary')) {
+    if (!data.month_id && tab === 'expenses') {
       view.append(card('Bắt đầu', note('Chưa có tháng nào. Bạn có thể khai báo khoản mẫu ở Thêm > Khoản mẫu trước, rồi tạo tháng đầu tiên.'),
         el('div', { className: 'btn-row', style: 'margin-top:12px' }, btn('+ Tạo tháng', newMonthForm, 'btn-primary'))));
       return;
@@ -583,12 +630,13 @@
   // ---------- Đăng nhập & PIN ----------
   function screen(auth) { $('auth-screen').classList.toggle('hidden', !auth); $('app-screen').classList.toggle('hidden', auth); }
   function showLogin(msg) {
+    reveal = { spend: false, invest: false };
     unlocked = false; data = null; pending = {}; inflight = {}; stateCache = {}; wanted = ''; clearTimeout(tickTimer); syncStatus(); closeModal(); screen(true);
     $('pin-box').classList.add('hidden'); $('google-btn').classList.remove('hidden');
     $('auth-status').textContent = msg || 'Vui lòng đăng nhập Google.';
   }
   function showPin(mode) {
-    pinMode = mode; unlocked = false; screen(true);
+    pinMode = mode; unlocked = false; reveal = { spend: false, invest: false }; screen(true);
     $('google-btn').classList.add('hidden'); $('pin-box').classList.remove('hidden');
     $('pin-input').value = '';
     $('auth-status').textContent = 'Tài khoản: ' + email;
@@ -640,7 +688,7 @@
   $('month-select').addEventListener('change', function () { switchMonth(this.value); });
   document.addEventListener('visibilitychange', function () { if (document.hidden) flushTicks(); });
   // Xoay ngang / phóng cửa sổ thì vẽ lại báo cáo cho đúng khổ
-  window.matchMedia('(min-width: 760px)').addEventListener('change', function () { if (unlocked && data && tab === 'summary') render(); });
+  window.matchMedia('(min-width: 760px)').addEventListener('change', function () { if (unlocked && data && onSummary()) render(); });
   window.addEventListener('beforeunload', function (ev) {
     if (Object.keys(pending).length || Object.keys(inflight).length) { flushTicks(); ev.preventDefault(); ev.returnValue = ''; }
   });
